@@ -60,7 +60,7 @@ describe("packaging", () => {
   });
 
   it("has files whitelist", () => {
-    expect(pkg.files).toContain("dist");
+    expect(pkg.files).toEqual(expect.arrayContaining(["dist", "docs/journeys.md", "docs/journey-qualification.md", "docs/examples/onboarding"]));
   });
 
   it("has bin entries without a ./ prefix (npm >=11 strips ./-prefixed bins)", () => {

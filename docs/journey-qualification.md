@@ -10,7 +10,7 @@ Choose two static-site origins you control. The generator creates the HTML, JSON
 node scripts/journey-fixtures.ts fixtures https://working.example.com https://broken.example.com
 ```
 
-Substitute the assigned public origins. Review the generated files. Once deployment is approved, serve the contents of `fixtures/working/` and `fixtures/broken/` at the roots of their respective sites. Preserve the filenames and paths. Serve HTML as `text/html` and JSON as `application/json`. Disable clean-URL redirects on these paths. Both `/v1/items.json` files should return 200. In the broken site that file omits `items`, and `/docs/plans.html` omits the supporting passage. The two case JSON files stay on the operator's machine.
+Substitute the assigned public origins. Review the generated files. Once deployment is approved, serve the contents of `fixtures/working/` and `fixtures/broken/` at the roots of their respective sites. Preserve the filenames and paths. Serve HTML as `text/html` and JSON as `application/json`. Disable clean-URL redirects on these paths. Both quickstarts must visibly contain `GET /v1/items.json`. Both `/v1/items.json` files should return 200. In the broken site that file omits `items`, and `/docs/plans.html` omits the supporting passage. The two case JSON files stay on the operator's machine.
 
 ## Choose the provider identities
 
@@ -41,7 +41,7 @@ npm run typecheck
 npm run build
 npm test
 npm pack
-node scripts/smoke-journey-package.ts milieu-cli-0.4.0-rc.4.tgz
+node scripts/smoke-journey-package.ts milieu-cli-0.4.0-rc.5.tgz
 ```
 
-The CI workflow builds the same commit on the four Ubuntu Node versions, packs one tarball, and passes that artifact to clean Linux, macOS and Windows consumers. Check its SHA-256 in each native run. An installed-bin check exercises both `scan --help` and the JSON demo under both names. A workflow definition alone cannot establish a platform result.
+The CI workflow builds the same commit on the four Ubuntu Node versions, packs one tarball, and passes that artifact to clean Linux, macOS and Windows consumers. Check its SHA-256 in each native run. The installed walkthrough runs scan help and the offline demo through both binary names, extracts and inspects single reports, initializes and validates a case, and checks the failing control gate. It resolves the packaged README guide links. A workflow definition alone cannot establish a platform result.

@@ -4,6 +4,13 @@ All notable changes to milieu-cli are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/). Pre-1.0, breaking changes bump the
 minor version.
 
+## 0.4.0-rc.5 (release candidate)
+
+- API cases can require a visible quickstart instruction before the actor's cited API request. The new `api.docs_excerpt` assertion links the page and API evidence in a v2 run report. The direct API control continues to check the payload independently.
+- Add offline `journey inspect`, actor counts and direct-control changes in `journey compare`, and a packaged first-run guide with three synthetic credential-onboarding cases. Archived v1 run pairs remain comparable.
+- A populated MCP declaration earns the existing one point. Malformed declarations formerly receiving a full point and editorial references formerly receiving half a point earn zero. Incomplete probes are unmeasured. Documentation inventory distinguishes verified docs from homepage fallbacks, login pages and incomplete responses, and checks the first published same-origin documentation location for an index and Markdown.
+- Verbose and JSON scanner output include declared robots rules by fetcher purpose and OAuth metadata advertised by a protected operation. These observations are unscored. Scan reports record effective request settings and counters. Scanner diffs identify configuration changes separately.
+
 ## 0.4.0-rc.4 (release candidate)
 
 - Journeys gives the model action-specific guidance for navigation, API reads and citations. A rejected decision records a bounded reason, and the model gets one correction within the existing budget.
