@@ -98,11 +98,11 @@ describe("runReachabilityBridge under request-budget exhaustion", () => {
 });
 
 describe("robots declarations by purpose", () => {
-  async function withRobots(body: string, incomplete = false) {
+  async function withRobots(body: string, partial?: "interrupted" | "ranged") {
     mockHttpGet.mockReset();
     mockHttpGet.mockImplementation(async url => url.endsWith("/robots.txt") ? {
-      ...makeSuccess(url), ok: true, url, status: 200, headers: { "content-type": "text/plain" }, body,
-      ...(incomplete && { bodyIncomplete: true }), redirects: [], durationMs: 1,
+      ...makeSuccess(url), ok: true, url, status: 200, headers: { "content-type": "text/plain", ...(partial === "ranged" && { "content-range": "bytes 0-21/90" }) }, body,
+      ...(partial === "interrupted" && { bodyIncomplete: true }), redirects: [], durationMs: 1,
     } : makeSuccess(url));
     const bridge = await runReachabilityBridge(makeCtx());
     // Each request uses the normal scanner identity; no per-token HTTP probes.
@@ -127,8 +127,8 @@ describe("robots declarations by purpose", () => {
     expect(lines).toContain("search · OAI-SearchBot (wildcard group): disallow /archive");
     expect(lines).toContain("Actual access depends");
   });
-  it("withholds declarations when the file was only partially received", async () => {
-    const { robots } = await withRobots("User-agent: *\nAllow: /", true);
+  it.each(["interrupted", "ranged"] as const)("withholds declarations from a %s file", async coverage => {
+    const { robots } = await withRobots("User-agent: *\nAllow: /", coverage);
     expect(robots.data?.directiveInventory).toEqual({ coverage: "incomplete" });
     expect(robotsInventoryLines(robots).join(" ")).toContain("complete /robots.txt");
   });

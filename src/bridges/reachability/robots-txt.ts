@@ -61,7 +61,8 @@ export async function checkRobotsTxt(
 
   // Parse
   const parsed = parseRobotsTxt(result.body);
-  const inventory: DirectiveInventory = result.bodyIncomplete || result.status === 206 ? { coverage: "incomplete" } : directiveInventory(parsed);
+  const inventory: DirectiveInventory = result.bodyIncomplete || result.status === 206 || result.headers["content-range"] !== undefined
+    ? { coverage: "incomplete" } : directiveInventory(parsed);
 
   if (parsed.ruleCount === 0 && parsed.groups.length === 0) {
     return observation({ id, label, status: "partial", detail: `robots.txt at ${domain} exists but has no rules` }, inventory, parsed);
