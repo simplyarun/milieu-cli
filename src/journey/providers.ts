@@ -1,5 +1,5 @@
 import { budgets, JourneyFault, type Message, type ModelBackend, type ModelIdentity } from "./contracts.js";
-import { decisionSchema, parseDecision } from "./decision.js";
+import { decisionSchema, parseDecision, readDecisionContent } from "./decision.js";
 
 type ProviderName = "ollama" | "openai";
 type Fetch = typeof globalThis.fetch;
@@ -32,11 +32,6 @@ function requireKey(): string {
   const key = process.env.OPENAI_API_KEY?.trim();
   if (!key) throw new JourneyFault("MODEL_AUTH");
   return key;
-}
-
-function parseContent(content: unknown): unknown {
-  if (typeof content !== "string") return null;
-  try { return JSON.parse(content); } catch { return null; }
 }
 
 /** Bound every provider response, including the local model inventory. Never emit its body. */
@@ -122,7 +117,7 @@ export async function createProvider(
         });
         if (response.done_reason === "length") throw new JourneyFault("MODEL_TRUNCATED");
         if (response.done !== true) throw new JourneyFault("MODEL_PROTOCOL");
-        return parseContent(record(response.message).content);
+        return readDecisionContent(record(response.message).content);
       },
       async finalize(endSignal) {
         const current = installed(await inventory(fetcher, endSignal), requested);
@@ -151,7 +146,7 @@ export async function createProvider(
       if (message.refusal || choice.finish_reason === "content_filter") throw new JourneyFault("MODEL_REFUSAL");
       if (choice.finish_reason === "length") throw new JourneyFault("MODEL_TRUNCATED");
       if (choice.finish_reason !== "stop") throw new JourneyFault("MODEL_PROTOCOL");
-      return parseContent(message.content);
+      return readDecisionContent(message.content);
     },
   };
 }
@@ -182,7 +177,7 @@ export async function doctor(
   const backend = await createProvider(provider, options.model, signal, fetcher);
   if (options.probe) {
     const decision = parseDecision(await backend.decide(probeMessages, signal ?? AbortSignal.timeout(budgets.modelMs)));
-    if (!decision || decision.action !== "finish" || decision.disposition !== "answer" ||
+    if (typeof decision === "string" || decision.action !== "finish" || decision.disposition !== "answer" ||
         decision.answer !== "ready" || decision.evidenceIds.length) throw new JourneyFault("PROBE_FAILED");
   }
   return { ...envelope, provider, model: backend.identity, setup: setup[provider], probed: !!options.probe };

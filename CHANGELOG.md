@@ -4,6 +4,11 @@ All notable changes to milieu-cli are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/). Pre-1.0, breaking changes bump the
 minor version.
 
+## 0.4.0-rc.4 (release candidate)
+
+- Journeys gives the model action-specific guidance for navigation, API reads and citations. A rejected decision records a bounded reason, and the model gets one correction within the existing budget.
+- The new Journey runner policy distinguishes RC4 reports from earlier live runs during comparison. Exact-answer checks and direct API control gates retain their existing behavior.
+
 ## 0.4.0-rc.3 (local release candidate)
 
 - Add six Journey commands for a scripted offline demo, case creation and validation, provider setup, scoped live execution, and offline comparison.

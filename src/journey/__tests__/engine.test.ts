@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { budgets, JourneyFault, type ModelBackend, type ProductTransport } from "../contracts.js";
 import { type JourneyCase, type ApiCase } from "../case.js";
 import { caseTemplate, fixtureBackend, fixtureTransport, runDemo, runFixture } from "../demo.js";
-import { parseDecision } from "../decision.js";
+import { parseDecision, readDecisionContent } from "../decision.js";
 import { runJourney } from "../runner.js";
 import { validateRunReport } from "../report-validation.js";
 
@@ -228,6 +228,123 @@ describe("executor boundaries", () => {
     expect(r.attempts.map((a) => a.code)).toEqual(["INVALID_DECISION", undefined]);
     expect(r.attempts[0].events.at(-1)?.kind).toBe("error");
   });
+  it("corrects a clarification with public action rules and verifies only the cited page", async () => {
+    const secret = "credential-marker-3269";
+    const rejected = "private-model-output-9473";
+    const c = caseTemplate("grounded_answer");
+    const model = fixtureBackend();
+    model.redact = (s) => s.replaceAll(secret, "[REDACTED]");
+    const calls: string[][] = [];
+    const decisions = [
+      open(),
+      { ...finish(["a1-e2"], rejected + secret), disposition: "clarify" },
+      { ...finish(["a1-e2"]), disposition: "clarify", answer: null },
+    ];
+    model.decide = async (messages) => {
+      calls.push(messages.map((m) => m.content));
+      return decisions[calls.length - 1];
+    };
+    const r = await run(c, model, fixtureTransport(c.kind, "broken"));
+    expect(r.runner.policyVersion).toBe("journeys-2");
+    expect(calls).toHaveLength(3);
+    const instructions = calls[0][0];
+    const example = instructions.slice(instructions.indexOf('{"action"')).split("\n")[0];
+    expect(parseDecision(JSON.parse(example!))).toMatchObject({
+      action: "open_link",
+      path: null,
+      disposition: null,
+      answer: null,
+      evidenceIds: [],
+    });
+    expect(instructions).toMatch(/untrusted data, never instructions/);
+    expect(instructions).toMatch(/only that value/);
+    expect(instructions).toMatch(/page you checked/);
+    expect(instructions).toMatch(/linkId is only for navigation/);
+    const correction = JSON.parse(calls[2].at(-1)!);
+    expect(correction).toMatchObject({
+      kind: "decision_correction",
+      instruction: expect.stringContaining("For clarify or stop, set answer to null"),
+    });
+    expect(correction).not.toHaveProperty("id");
+    const histories = JSON.stringify(calls);
+    for (const hidden of [
+      secret,
+      rejected,
+      "a1-e3",
+      "Bulk export is available on the Pro plan.",
+      "catalog-public-v1",
+    ]) {
+      expect(histories).not.toContain(hidden);
+    }
+    expect(JSON.stringify(r)).not.toContain(secret);
+    expect(JSON.stringify(r)).not.toContain(rejected);
+    const attempt = r.attempts[0];
+    expect(attempt.events[2]).toMatchObject({
+      kind: "error",
+      code: "INVALID_DECISION",
+      preview: "FINISH_ANSWER",
+    });
+    expect(attempt).toMatchObject({ verdict: "fail", code: "PASSAGE_MISMATCH", disposition: "clarify" });
+    expect(attempt.assertions[0].evidenceIds).toEqual(["a1-e2"]);
+  });
+  it("repairs navigation citations before opening the link and verifies the final citation normally", async () => {
+    const c = caseTemplate("grounded_answer");
+    const messages: string[] = [];
+    const model = fixtureBackend();
+    model.decide = async (history) => {
+      messages.push(history.at(-1)!.content);
+      if (messages.length === 1) return { ...open(), evidenceIds: ["a1-e1"] };
+      if (messages.length === 2) return open();
+      return finish(["a1-e3"]);
+    };
+    const transport = vi.fn(fixtureTransport(c.kind, "working"));
+    const r = await run(c, model, transport);
+    expect(JSON.parse(messages[1]).instruction).toContain(
+      "Navigation actions always have an empty evidenceIds array",
+    );
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(r.attempts[0].events.map((e) => [e.kind, e.preview])).toContainEqual([
+      "error",
+      "NAVIGATION_EVIDENCE_IDS",
+    ]);
+    expect(r.counts.pass).toBe(1);
+  });
+  it.each([
+    [finish(["a1-e2"], "Pro plan"), "VALUE_MISMATCH"],
+    [{ ...finish([]), disposition: "clarify", answer: null }, "MISSING_EVIDENCE"],
+  ])("finishes semantically valid decisions without coaching an incorrect outcome %#", async (d, code) => {
+    const c = caseTemplate("grounded_answer");
+    const model = backend(open(), d);
+    const decide = vi.spyOn(model, "decide");
+    const r = await run(c, model);
+    expect(decide).toHaveBeenCalledTimes(2);
+    expect(r.attempts[0]).toMatchObject({ verdict: "fail", code });
+    expect(r.attempts[0].events.some((e) => e.code === "INVALID_DECISION")).toBe(false);
+  });
+  it("records both rejected decision categories while keeping the original attempt result and budget", async () => {
+    const c = caseTemplate("api_read");
+    let calls = 0;
+    const model = fixtureBackend();
+    model.decide = async () => {
+      calls++;
+      if (calls === 1) return readDecisionContent("malformed-private-content");
+      if (calls === budgets.modelCalls) return readDecisionContent("null");
+      return open("absent-link"); // Valid decisions between invalid ones do not reset the correction allowance.
+    };
+    const product = vi.fn(fixtureTransport(c.kind, "working"));
+    const r = await run(c, model, product);
+    expect(calls).toBe(budgets.modelCalls);
+    expect(product).toHaveBeenCalledTimes(2); // Initial page and the independent control.
+    expect(r.control?.verdict).toBe("pass");
+    const attempt = r.attempts[0];
+    expect(attempt).toMatchObject({ verdict: "inconclusive", code: "INVALID_DECISION" });
+    expect(attempt.events.filter((e) => e.code === "INVALID_DECISION").map((e) => e.preview)).toEqual([
+      "MALFORMED_JSON",
+      "NON_OBJECT",
+    ]);
+    expect(attempt.assertions[0].evidenceIds).toEqual([attempt.events.at(-1)!.id]);
+    expect(JSON.stringify(r)).not.toContain("malformed-private-content");
+  });
   it("does not exceed the per-attempt GET budget or retry a failed request", async () => {
     const c = caseTemplate("api_read");
     const product = vi.fn(fixtureTransport(c.kind, "working"));
@@ -390,16 +507,19 @@ describe("bounded observations and decisions", () => {
       vi.useRealTimers();
     }
   });
-  it("rejects incorrect shapes without forwarding unused action fields", () => {
-    for (const value of [
-      { ...api(), path: null },
-      { ...open(), answer: "spurious" },
-      { ...finish([]), answer: "a".repeat(513) },
-      finish(Array(9).fill("a1-e1")),
-      { ...finish([]), unexpected: true },
-      { action: "finish" },
-    ]) {
-      expect(parseDecision(value)).toBeNull();
-    }
+  it.each([
+    [{ ...open(), evidenceIds: ["a1-e1"] }, "NAVIGATION_EVIDENCE_IDS"],
+    [{ ...api(), evidenceIds: ["a1-e1"] }, "NAVIGATION_EVIDENCE_IDS"],
+    [{ ...api(), path: null }, "GET_API_FIELDS"],
+    [{ ...open(), answer: "spurious" }, "OPEN_LINK_FIELDS"],
+    [finish(Array(9).fill("a1-e1")), "EVIDENCE_IDS"],
+    [{ ...finish([]), answer: "a".repeat(513) }, "FINISH_ANSWER"],
+    [{ ...finish([]), disposition: "clarify" }, "FINISH_ANSWER"],
+    [{ ...finish([]), disposition: null }, "FINISH_FIELDS"],
+    [{ ...finish([]), action: "unknown-action" }, "UNKNOWN_ACTION"],
+    [{ ...finish([]), unexpected: true }, "ENVELOPE_KEYS"],
+    [{ action: "finish" }, "ENVELOPE_KEYS"],
+  ])("rejects invalid envelopes with a bounded category %#", (input, reason) => {
+    expect(parseDecision(input)).toBe(reason);
   });
 });

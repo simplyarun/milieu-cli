@@ -7,7 +7,7 @@ Milieu Journeys shows whether an agent can answer a question from documentation 
 With Node.js 22.19.0 or newer, install the candidate tarball in an empty directory. Point the install command at the file from your handoff.
 
 ```sh
-npm install --engine-strict /path/to/milieu-cli-0.4.0-rc.3.tgz
+npm install --engine-strict /path/to/milieu-cli-0.4.0-rc.4.tgz
 ./node_modules/.bin/milieu journey demo
 ```
 
@@ -48,7 +48,7 @@ Use `doctor` to check setup. For **Ollama**, start the server with local-only mo
 ./node_modules/.bin/milieu journey compare baseline.json candidate.json --gate
 ```
 
-Use `--provider openai` with the selected snapshot for hosted inference. `--probe` makes a synthetic model call and may incur charges. Each attempt starts fresh. API cases also issue one direct control per run. Reports contain paths, bounded values and excerpts that can include product data. Review them before sharing. The local demo exercises a scripted model. Live model qualification for this candidate is pending.
+Use `--provider openai` with the selected snapshot for hosted inference. `--probe` makes a synthetic model call and may incur charges. Each attempt starts fresh. API cases also issue one direct control per run. Reports contain paths, bounded values and excerpts that can include product data. Review them before sharing. An invalid model decision records a bounded reason in the event trace. The runner gives the model one opportunity to correct it. The local demo uses a scripted model. See the candidate’s release handoff for tested live model identities and results.
 
 ### Compare and gate
 

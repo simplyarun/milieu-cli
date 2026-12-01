@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createProvider, doctor, redactCredential } from "../providers.js";
-import { decisionSchema } from "../decision.js";
+import { decisionSchema, parseDecision } from "../decision.js";
 
 const signal = new AbortController().signal;
 const canary = "synthetic-fixture-secret";
@@ -104,9 +104,43 @@ describe("provider setup and isolated wire requests", () => {
     const backend = await createProvider("openai", "requested", signal, fetcher);
     await expect(backend.decide([], signal)).rejects.toMatchObject({ code: "MODEL_REFUSAL" });
     await expect(backend.decide([], signal)).rejects.toMatchObject({ code: "MODEL_TRUNCATED" });
-    expect(await backend.decide([], signal)).toBeNull();
+    expect(parseDecision(await backend.decide([], signal))).toBe("MALFORMED_JSON");
     await expect(backend.decide([], signal)).rejects.toMatchObject({ code: "MODEL_RESPONSE_LIMIT" });
   });
+  it.each(["ollama", "openai"])(
+    "preserves decision decoding diagnostics at the %s boundary",
+    async (provider) => {
+      vi.stubEnv("OPENAI_API_KEY", canary);
+      const wire = vi.fn<typeof fetch>();
+      if (provider === "ollama") wire.mockResolvedValueOnce(tags());
+      const backend = await createProvider(provider, "tiny", signal, wire);
+      const fixtures: [unknown, string][] = [
+        [null, "NO_DECISION_TEXT"],
+        ["", "NO_DECISION_TEXT"],
+        [" \n", "NO_DECISION_TEXT"],
+        ["{malformed-" + canary, "MALFORMED_JSON"],
+        ["null", "NON_OBJECT"],
+        ["42", "NON_OBJECT"],
+        [JSON.stringify(canary), "NON_OBJECT"],
+        ["[]", "NON_OBJECT"],
+        ["{}", "ENVELOPE_KEYS"],
+        [JSON.stringify({ ...decision, disposition: "stop", answer: canary }), "FINISH_ANSWER"],
+      ];
+      for (const [content, reason] of fixtures) {
+        const body =
+          provider === "ollama"
+            ? { done: true, message: { content } }
+            : { model: "tiny", choices: [{ finish_reason: "stop", message: { content } }] };
+        wire.mockResolvedValueOnce(Response.json(body));
+        expect(parseDecision(await backend.decide([], signal))).toBe(reason);
+      }
+      wire.mockResolvedValueOnce(new Response("malformed outer HTTP payload " + canary));
+      await expect(backend.decide([], signal)).rejects.toMatchObject({
+        code: "MODEL_PROTOCOL",
+        message: "MODEL_PROTOCOL",
+      });
+    },
+  );
   it("aborts a pending provider stream and drops provider exception details", async () => {
     vi.stubEnv("OPENAI_API_KEY", canary);
     const cancelled = vi.fn();
