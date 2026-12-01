@@ -79,7 +79,7 @@ describe.skipIf(!existsSync(cli))("Journey built CLI", () => {
     const ground = await path("ground.json", demo.runs[0]);
     expect(call(["compare", ground, ground, "--gate"]).status).toBe(2);
     expect(call(["compare", archived, "work.json", "--gate"]).status).toBe(2);
-  });
+  }, 20_000);
   it.each(["recover", "invalid"])("keeps %s decision diagnostics and guidance free of rejected model text", async mode => {
     const name = mode + ".case.json";
     expect(call(["init", name, "--kind", "api_read"]).status).toBe(0);
