@@ -139,7 +139,9 @@ describe("checkDeveloperDocs", () => {
     expect(check.status).toBe("pass");
     expect(check.data).toMatchObject({ paths: [], fetchedUrls: [], linksMeasured: true, fetchesComplete: true,
       linkedUrls: ["https://docs.example.org/", "https://developer.example.org/", "https://developers.example.org/"] });
-    expect(vi.mocked(httpGet).mock.calls.some(([url]) => url.includes("example.org"))).toBe(false);
+    for (const [url] of vi.mocked(httpGet).mock.calls) {
+      expect(new URL(url).origin).toBe("https://example.com");
+    }
   });
 
   it.each([{ bodyIncomplete: true as const }, { status: 206 }, { headers: { "content-range": "bytes 0-5/100" } }])(
