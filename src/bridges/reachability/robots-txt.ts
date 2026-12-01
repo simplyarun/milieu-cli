@@ -1,5 +1,6 @@
 import type { Check } from "../../core/types.js";
 import { httpGet } from "../../utils/http-client.js";
+import { directiveInventory, type DirectiveInventory } from "./crawler-policy.js";
 import { parseRobotsTxt, type RobotsTxtResult } from "./robots-parser.js";
 
 export interface RobotsTxtCheckResult {
@@ -27,12 +28,13 @@ export async function checkRobotsTxt(
     timeout,
   });
 
+  function observation(check: Check, inventory: DirectiveInventory, parsed: RobotsTxtResult | null = null): RobotsTxtCheckResult {
+    return { parsed, check: { ...check, data: { ...check.data, directiveInventory: inventory } } };
+  }
   if (!result.ok) {
     if (result.error.kind === "request_budget_exhausted") {
-      return {
-        check: { id, label, status: "error", detail: "robots.txt probe skipped: scan request budget exhausted" },
-        parsed: null,
-      };
+      return observation({ id, label, status: "error", detail: "robots.txt probe skipped: scan request budget exhausted" },
+        { coverage: "unavailable" });
     }
 
     // 404 = no robots.txt
@@ -40,27 +42,11 @@ export async function checkRobotsTxt(
       result.error.kind === "http_error" &&
       result.error.statusCode === 404
     ) {
-      return {
-        check: {
-          id,
-          label,
-          status: "partial",
-          detail: `No robots.txt found at ${domain}`,
-        },
-        parsed: null,
-      };
+      return observation({ id, label, status: "partial", detail: `No robots.txt found at ${domain}` }, { coverage: "absent" });
     }
 
     // Other errors
-    return {
-      check: {
-        id,
-        label,
-        status: "fail",
-        detail: result.error.message,
-      },
-      parsed: null,
-    };
+    return observation({ id, label, status: "fail", detail: result.error.message }, { coverage: "unavailable" });
   }
 
   // Success -- validate content type
@@ -69,40 +55,18 @@ export async function checkRobotsTxt(
   const hasDirectives = DIRECTIVE_PATTERN.test(result.body);
 
   if (!isTextPlain && !hasDirectives) {
-    return {
-      check: {
-        id,
-        label,
-        status: "fail",
-        detail: `robots.txt at ${domain} is not a text file (robots.txt is per-origin)`,
-      },
-      parsed: null,
-    };
+    return observation({ id, label, status: "fail", detail: `robots.txt at ${domain} is not a text file (robots.txt is per-origin)` },
+      { coverage: "unavailable" });
   }
 
   // Parse
   const parsed = parseRobotsTxt(result.body);
+  const inventory: DirectiveInventory = result.bodyIncomplete || result.status === 206 ? { coverage: "incomplete" } : directiveInventory(parsed);
 
   if (parsed.ruleCount === 0 && parsed.groups.length === 0) {
-    return {
-      check: {
-        id,
-        label,
-        status: "partial",
-        detail: `robots.txt at ${domain} exists but has no rules`,
-      },
-      parsed,
-    };
+    return observation({ id, label, status: "partial", detail: `robots.txt at ${domain} exists but has no rules` }, inventory, parsed);
   }
 
-  return {
-    check: {
-      id,
-      label,
-      status: "pass",
-      detail: `robots.txt at ${domain} found with ${parsed.ruleCount} rules`,
-      data: { ruleCount: parsed.ruleCount, sitemaps: parsed.sitemaps },
-    },
-    parsed,
-  };
+  return observation({ id, label, status: "pass", detail: `robots.txt at ${domain} found with ${parsed.ruleCount} rules`,
+    data: { ruleCount: parsed.ruleCount, sitemaps: parsed.sitemaps } }, inventory, parsed);
 }

@@ -101,9 +101,9 @@ export const CHECK_EXPLANATIONS: Record<string, ExplanationEntry> = {
     default: "llms-full.txt provides comprehensive product content that gives AI agents deep context beyond the llms.txt summary.",
   },
   mcp_endpoint: {
-    pass: "Your MCP endpoint lets AI agents connect to your service as a tool — the emerging standard for AI-to-service integration.",
-    fail: "Without an MCP endpoint, AI agents can't integrate with your service as a tool provider.",
-    default: "MCP (Model Context Protocol) is the emerging standard for AI agents to connect with services as tools.",
+    pass: "A recognized MCP declaration advertises support. A client can use its connection instructions to verify protocol access.",
+    fail: "Inspect the declaration at /.well-known/mcp.json or publish a link to your supported MCP configuration.",
+    default: "This check reads a published declaration and records text references separately.",
   },
   json_ld: {
     pass: "Your JSON-LD lets AI agents extract structured entities, relationships, and attributes from your pages.",
@@ -130,7 +130,7 @@ export const CHECK_EXPLANATIONS: Record<string, ExplanationEntry> = {
     default: "API presence signals tell AI agents your product has a programmatic interface, not just web pages.",
   },
   developer_docs: {
-    pass: "A documentation link or a successful request to a conventional docs path gives an integrator a place to look.",
+    pass: "The inventory identifies published documentation links and the pages verified at their destinations.",
     fail: "The checked links and paths yielded no developer documentation.",
     default: "Developer documentation is where AI agents learn how to build integrations with your product.",
   },

@@ -1,7 +1,7 @@
 // AI crawler policy evaluation from parsed robots.txt data
 
 import type { Check } from "../../core/types.js";
-import type { RobotsTxtResult, RobotsRule } from "./robots-parser.js";
+import type { RobotsTxtResult, RobotsRule, RobotsGroup } from "./robots-parser.js";
 import { matchesPath } from "./robots-parser.js";
 
 export const AI_CRAWLERS = [
@@ -42,7 +42,7 @@ export function evaluateCrawlerPolicies(
     }
 
     // Find group matching this crawler
-    const rules = findMatchingRules(parsed, crawler.userAgent);
+    const rules = matchingGroups(parsed, crawler.userAgent).flatMap(group => group.rules).filter(rule => rule.path !== "");
 
     if (!rules.length) {
       // No matching group at all -> allowed
@@ -64,10 +64,9 @@ export function evaluateCrawlerPolicies(
  * Find the most specific matching group for a crawler.
  * Prefer crawler-specific group over * group (RFC 9309).
  */
-function findMatchingRules(parsed: RobotsTxtResult, userAgent: string): RobotsRule[] {
+function matchingGroups(parsed: RobotsTxtResult, userAgent: string): RobotsGroup[] {
   const specific = parsed.groups.filter((group) => group.userAgents.includes(userAgent));
-  const matching = specific.length ? specific : parsed.groups.filter((group) => group.userAgents.includes("*"));
-  return matching.flatMap((group) => group.rules).filter((rule) => rule.path !== "");
+  return specific.length ? specific : parsed.groups.filter(group => group.userAgents.includes("*"));
 }
 
 /**
@@ -125,4 +124,29 @@ function evaluateGroupPolicy(
     detail: "Partially restricted",
     data: { policy: "partial" },
   };
+}
+
+/** Supplementary declarations, independent of the six scored crawler policies. */
+const PURPOSE_TOKENS = [
+  ["ChatGPT-User", "user-directed"], ["Claude-User", "user-directed"],
+  ["OAI-SearchBot", "search"], ["Claude-SearchBot", "search"],
+  ["GPTBot", "training"], ["ClaudeBot", "training"],
+] as const;
+
+export type DirectiveInventory =
+  | { coverage: "absent" | "unavailable" | "incomplete" }
+  | { coverage: "parsed"; agents: ReturnType<typeof agentDeclarations>[] };
+
+function agentDeclarations(parsed: RobotsTxtResult, [token, purpose]: typeof PURPOSE_TOKENS[number]) {
+  const key = token.toLowerCase();
+  const groups = matchingGroups(parsed, key);
+  const matchedToken = !groups.length ? null : groups[0].userAgents.includes(key) ? token : "*";
+  const declarations = groups.flatMap(group => group.rules).filter(rule => rule.path !== "");
+  const rules = declarations.slice(0, 8).map(({type, path}) =>
+    ({ type, path: path.slice(0, 256), ...(path.length > 256 && { clipped: true }) }));
+  return { token, purpose, matchedToken, ruleCount: declarations.length, rules };
+}
+
+export function directiveInventory(parsed: RobotsTxtResult): DirectiveInventory {
+  return { coverage: "parsed", agents: PURPOSE_TOKENS.map(token => agentDeclarations(parsed, token)) };
 }

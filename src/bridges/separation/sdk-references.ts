@@ -1,5 +1,5 @@
 import type { Check, ContentSource, HttpSuccess } from "../../core/types.js";
-import { htmlLinks, type PublishedSources } from "./published-routes.js";
+import { classifyDoc, htmlLinks, type PublishedSources } from "./published-routes.js";
 
 /** Registry detection pattern with URL and optional install command regex */
 interface RegistryPattern {
@@ -103,12 +103,10 @@ function collectPackageLinks(sources: ContentSource[], inputs?: PageInputs) {
   }
   if (inputs) {
     if (inputs.homepage) inspect(inputs.homepage, inputs.docs?.homeLinks);
-    for (const { response } of inputs.docs?.docs ?? []) {
-      if (response.ok) inspect(response);
-      else {
-        const code = response.response?.status ?? response.error.statusCode;
-        if (code !== 404 && code !== 410) complete = false;
-      }
+    for (const doc of inputs.docs?.docs ?? []) {
+      const state = doc.state ?? classifyDoc(doc, inputs.homepage?.url, inputs.homepage?.body);
+      if (state === "verified" && doc.response.ok) inspect(doc.response, doc.document?.links);
+      if (state === "incomplete" || state === "unverified") complete = false;
     }
   } else {
     // Standalone callers may have only the page body. Absolute hrefs still have a destination.

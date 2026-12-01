@@ -1,4 +1,5 @@
 import type {
+  ScanRequestSummary,
   HttpResponse,
   HttpSuccess,
   HttpFailure,
@@ -112,7 +113,7 @@ export class RequestCoordinator {
   }
 }
 
-interface ScanRequestContext { dnsCache: DnsCache; coordinator: RequestCoordinator }
+interface ScanRequestContext { dnsCache: DnsCache; coordinator: RequestCoordinator; timeoutMs: number }
 const scanRequestContext = new AsyncLocalStorage<ScanRequestContext>();
 
 /** Clamp a configured limit to a positive integer, or fall back to the default. */
@@ -123,11 +124,12 @@ function sanitizeLimit(value: number | undefined, fallback: number): number {
 }
 
 export function runWithScanRequestContext<T>(
-  options: { maxConcurrency?: number; maxRequests?: number },
+  options: { maxConcurrency?: number; maxRequests?: number; timeout?: number },
   callback: () => Promise<T>,
 ): Promise<T> {
   return scanRequestContext.run({
     dnsCache: new Map(),
+    timeoutMs: sanitizeLimit(options.timeout, DEFAULT_OPTIONS.timeout),
     coordinator: new RequestCoordinator(
       sanitizeLimit(options.maxConcurrency, 8),
       sanitizeLimit(options.maxRequests, 150),
@@ -136,10 +138,12 @@ export function runWithScanRequestContext<T>(
 }
 
 /** Request stats for the current scan context, or null outside one. */
-export function getScanRequestStats(): { started: number; denied: number } | null {
+export function getScanRequestStats(): ScanRequestSummary | null {
   const context = scanRequestContext.getStore();
   if (!context) return null;
-  return { started: context.coordinator.startedCount, denied: context.coordinator.deniedCount };
+  const { timeoutMs, coordinator } = context;
+  return { timeoutMs, maxConcurrency: coordinator.maxConcurrency, maxRequests: coordinator.maxRequests,
+    started: coordinator.startedCount, denied: coordinator.deniedCount };
 }
 
 /** Options for httpGet (also supports POST despite the name) */
@@ -148,6 +152,8 @@ export interface HttpGetOptions {
   method?: "GET" | "HEAD" | "POST";
   /** Per-request timeout in milliseconds (default: 10000) */
   timeout?: number;
+  /** Set false for a single bounded attempt. */
+  retry?: boolean;
   /** Maximum number of redirects to follow (default: 5) */
   maxRedirects?: number;
   /** Maximum response body size in bytes (default: 5MB) */
@@ -614,11 +620,11 @@ export async function httpGet(
   url: string,
   options?: Partial<HttpGetOptions>,
 ): Promise<HttpResponse> {
+  const context = scanRequestContext.getStore();
   const method = options?.method ?? DEFAULT_OPTIONS.method;
-  const timeout = options?.timeout ?? DEFAULT_OPTIONS.timeout;
+  const timeout = options?.timeout ?? context?.timeoutMs ?? DEFAULT_OPTIONS.timeout;
   const maxRedirects = options?.maxRedirects ?? DEFAULT_OPTIONS.maxRedirects;
   const maxBodyBytes = options?.maxBodyBytes ?? DEFAULT_OPTIONS.maxBodyBytes;
-  const context = scanRequestContext.getStore();
   const dnsCache = options?.dnsCache ?? context?.dnsCache ?? new Map();
   const coordinator = options?.coordinator ?? context?.coordinator ?? new RequestCoordinator(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
   const headers: Record<string, string> = {
@@ -641,6 +647,7 @@ export async function httpGet(
     dnsCache,
     headers,
     body: options?.body,
+    retry: options?.retry,
     coordinator,
   });
 
@@ -660,7 +667,7 @@ export async function httpGetBytes(
   options?: Partial<HttpGetOptions> & { signal?: AbortSignal; retry?: boolean; publicProductRead?: boolean },
 ): Promise<HttpBytesResponse> {
   const context = scanRequestContext.getStore();
-  const timeout = options?.timeout ?? DEFAULT_OPTIONS.timeout;
+  const timeout = options?.timeout ?? context?.timeoutMs ?? DEFAULT_OPTIONS.timeout;
   const maxRedirects = options?.maxRedirects ?? DEFAULT_OPTIONS.maxRedirects;
   const maxBodyBytes = options?.maxBodyBytes ?? DEFAULT_OPTIONS.maxBodyBytes;
   const dnsCache = options?.dnsCache ?? context?.dnsCache ?? new Map();

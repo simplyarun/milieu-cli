@@ -24,7 +24,12 @@ export function summarizeSeparation(checks: Check[], contract?: Check, graphql?:
     parts.push("Developer docs linked and fetched");
   } else {
     if (Array.isArray(docs?.data?.linkedUrls) && docs.data.linkedUrls.length) parts.push("Developer docs linked");
-    if (Array.isArray(docs?.data?.fetchedUrls) && docs.data.fetchedUrls.length) parts.push("Docs path fetched");
+    if (Array.isArray(docs?.data?.verifiedUrls)) {
+      if (docs.data.verifiedUrls.length) parts.push("Developer docs verified");
+      else if (Array.isArray(docs.data.observations) && docs.data.observations.some(o => o?.state === "homepage-fallback")) {
+        parts.push("Docs path returned the homepage");
+      }
+    } else if (Array.isArray(docs?.data?.fetchedUrls) && docs.data.fetchedUrls.length) parts.push("Docs path fetched");
   }
   const sdk = byId.get("sdk_references");
   if (sdk?.status === "pass") {

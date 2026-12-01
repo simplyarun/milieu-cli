@@ -6,6 +6,10 @@ vi.mock("../../../utils/http-client.js", () => ({
   httpGet: vi.fn(),
 }));
 
+import { checkSdkReferences } from "../sdk-references.js";
+import { checkWebhookSupport } from "../webhook-support.js";
+import { linkedDocWasFetched } from "../published-routes.js";
+import { discoveryGuidance } from "../../../render/discovery-guidance.js";
 import { checkDeveloperDocs } from "../developer-docs.js";
 import { httpGet } from "../../../utils/http-client.js";
 
@@ -13,12 +17,14 @@ import { httpGet } from "../../../utils/http-client.js";
 // Helpers
 // ---------------------------------------------------------------------------
 
-function makeSuccess(url: string, body = ""): HttpSuccess {
+const guide = "<h1>API quickstart</h1><p>Install the SDK to make your first request.</p>";
+
+function makeSuccess(url: string, body = guide): HttpSuccess {
   return {
     ok: true,
     url,
     status: 200,
-    headers: {},
+    headers: { "content-type": "text/html" },
     body,
     redirects: [],
     durationMs: 10,
@@ -38,7 +44,7 @@ function mockAllProbesFail(): void {
   );
 }
 
-function mockProbePass(path: string, body = ""): void {
+function mockProbePass(path: string, body = guide): void {
   vi.mocked(httpGet).mockImplementation(async (url: string) => {
     const urlPath = new URL(url).pathname;
     if (urlPath === path) return makeSuccess(url, body);
@@ -166,12 +172,13 @@ describe("checkDeveloperDocs", () => {
       : makeFailure(url));
     const html = '<a href="docs/Guide?key=secret#start">Guide</a><a href="https://user:secret@example.org/en/docs">Legacy</a>';
     const { check } = await checkDeveloperDocs("https://example.com", html, 5000, "https://example.org/landing/");
-    expect(check.data).toEqual({
+    expect(check.data).toMatchObject({
       paths: ["/docs"],
       linkedUrls: ["https://example.org/landing/docs/Guide", "https://example.org/en/docs"],
       fetchedUrls: ["https://help.example.org/Docs/index/"],
-      linksMeasured: true, fetchesComplete: true,
+      linksMeasured: true, fetchesComplete: false,
     });
+    expect(JSON.stringify(check)).not.toContain("secret");
   });
 
   it("marks missing homepage evidence and interrupted fetches even when another probe succeeds", async () => {
@@ -266,10 +273,10 @@ describe("checkDeveloperDocs", () => {
   // --- Pages content tests ---
 
   it("returns pages with body content from successful probes", async () => {
-    mockProbePass("/docs", "<html>Docs content</html>");
+    mockProbePass("/docs", guide);
     const { pages } = await checkDeveloperDocs("https://example.com", "", 5000);
     expect(pages).toHaveLength(1);
-    expect(pages[0].content).toBe("<html>Docs content</html>");
+    expect(pages[0].content).toBe(guide);
     expect(pages[0].source).toBe("/docs");
   });
 
@@ -282,16 +289,16 @@ describe("checkDeveloperDocs", () => {
   it("returns multiple pages from multiple successful probes", async () => {
     vi.mocked(httpGet).mockImplementation(async (url: string) => {
       const urlPath = new URL(url).pathname;
-      if (urlPath === "/docs") return makeSuccess(url, "docs body");
-      if (urlPath === "/developers") return makeSuccess(url, "dev body");
+      if (urlPath === "/docs") return makeSuccess(url, guide);
+      if (urlPath === "/developers") return makeSuccess(url, guide + "<p>Developers</p>");
       return makeFailure(url);
     });
     const { pages } = await checkDeveloperDocs("https://example.com", "", 5000);
     expect(pages).toHaveLength(2);
     expect(pages[0].source).toBe("/docs");
-    expect(pages[0].content).toBe("docs body");
+    expect(pages[0].content).toBe(guide);
     expect(pages[1].source).toBe("/developers");
-    expect(pages[1].content).toBe("dev body");
+    expect(pages[1].content).toBe(guide + "<p>Developers</p>");
   });
 });
 
@@ -312,5 +319,135 @@ describe("checkDeveloperDocs under request-budget exhaustion", () => {
     vi.mocked(httpGet).mockResolvedValue(budgetDenied);
     const result = await checkDeveloperDocs("https://example.com", '<a href="/docs">Docs</a>');
     expect(result.check.status).toBe("pass");
+  });
+});
+
+describe("documentation identity and downstream attribution", () => {
+  const origin = "https://example.com";
+  const href = '<a href="/docs">Documentation</a>';
+  const docs = origin + "/docs";
+  const bait = '<a href="https://npmjs.com/package/phantom">SDK</a><h2>Webhook configuration</h2>';
+  beforeEach(() => vi.clearAllMocks());
+
+  it.each([
+    ["homepage-fallback", makeSuccess(origin + "/", bait)],
+    ["login-interstitial", makeSuccess(origin + "/login", '<form><input type="password"><button>Sign in</button></form>' + bait)],
+    ["incomplete", { ...makeSuccess(docs, guide + bait), status: 206 }],
+    ["unverified", makeSuccess(docs, "<h1>Coming soon</h1>" + bait)],
+    ["unverified", makeSuccess(docs, "<h1>API Reference</h1><p>Coming soon.</p>")],
+    ["unverified", { ...makeSuccess(docs, "# API Reference"), headers: { "content-type": "text/markdown" } }],
+    ["absent", makeFailure(docs)],
+  ] as const)("keeps the published link but excludes %s from SDK, webhook and route evidence", async (state, response) => {
+    const home = makeSuccess(origin + "/", href);
+    vi.mocked(httpGet).mockImplementation(async url => url === docs ? response : makeFailure(url));
+    const result = await checkDeveloperDocs(origin, href, 100, home);
+    expect(result.check.data).toMatchObject({ linkedUrls: [docs], verifiedUrls: [], observations: expect.arrayContaining([
+      expect.objectContaining({ requestedUrl: docs, state }),
+    ]) });
+    expect(result.pages).toEqual([]);
+    expect(checkSdkReferences(result.pages, { homepage: home, docs: result.routeSources }).data?.packageLinks).toEqual([]);
+    expect(checkWebhookSupport(result.pages).status).toBe("fail");
+    expect(linkedDocWasFetched(result.routeSources!, home)).toBe(false);
+    const lines = discoveryGuidance(result.check).join(" ");
+    if (state !== "absent") expect(lines).toContain(state);
+    if (state === "homepage-fallback") expect(result.check.detail).toContain("returned the homepage");
+    if (state === "absent") expect(result.check.detail).toContain("missing document");
+    expect(httpGet).toHaveBeenCalledTimes(5);
+  });
+
+  it("deduplicates redirects to one verified page and retains the final source", async () => {
+    const final = origin + "/reference/start";
+    vi.mocked(httpGet).mockImplementation(async url => [docs, origin + "/developers"].includes(url)
+      ? { ...makeSuccess(final, guide + bait), redirects: [url] } : makeFailure(url));
+    const result = await checkDeveloperDocs(origin, href, 100, makeSuccess(origin + "/", href));
+    expect(result.check.data?.verifiedUrls).toEqual([final]);
+    expect(result.pages).toEqual([{ content: guide + bait, source: "/reference/start" }]);
+    expect(checkWebhookSupport(result.pages).status).toBe("pass");
+  });
+
+  it("identifies a docs origin serving a genuine guide at its own root and reuses its homepage", async () => {
+    const docsOrigin = "https://docs.example.com";
+    mockAllProbesFail();
+    const result = await checkDeveloperDocs(docsOrigin, guide, 100, makeSuccess(docsOrigin + "/", guide));
+    expect(result.check.data?.verifiedUrls).toEqual([docsOrigin + "/"]);
+    expect(result.pages).toEqual([{ content: guide, source: "/" }]);
+    expect(vi.mocked(httpGet).mock.calls).toHaveLength(5);
+  });
+});
+
+describe("formats published alongside the first same-origin docs page", () => {
+  const origin = "https://example.com";
+  const docs = origin + "/docs/start/";
+  const docsIndex = origin + "/manual/llms.txt";
+  const alternate = docs + "guide.md";
+  const home = '<a href="https://docs.other.example/">External</a><a href="/docs/start/">Guide</a><a href="/docs/second">Next</a>';
+  const page = guide + '<a href="/manual/llms.txt">Index</a><link rel="alternate" type="text/markdown" href="guide.md">';
+  const index = "# Developer guide\n\n## Integrations\n- [Getting started](topics/start.md)\n";
+  const text = (url: string, body: string, type: string) => ({ ...makeSuccess(url, body), headers: { "content-type": type } });
+  beforeEach(() => vi.clearAllMocks());
+
+  it("resolves relative guide links against the index and makes at most one bounded read per published target", async () => {
+    const responses = new Map([
+      [docs, makeSuccess(docs, page)], [docsIndex, text(docsIndex, index, "text/plain")],
+      [alternate, text(alternate, "# API quickstart\nInvoke GET /catalog.", "text/markdown; charset=utf-8")],
+    ]);
+    vi.mocked(httpGet).mockImplementation(async url => responses.get(url) ?? makeFailure(url));
+    const { check } = await checkDeveloperDocs(origin, home, 500, makeSuccess(origin + "/", home));
+    expect(check.data).toMatchObject({ verifiedUrls: [docs], externalOrigins: ["https://docs.other.example"],
+      supplementary: { pageUrl: docs, index: { url: docsIndex, state: "verified", source: "published-link", links: [origin + "/manual/topics/start.md"] },
+        markdown: { url: alternate, source: "published-alternate", state: "verified" } } });
+    const calls = vi.mocked(httpGet).mock.calls;
+    expect(calls.slice(5)).toEqual([docs, docsIndex, alternate].map(url => [url, {
+      retry: false, maxRedirects: 0, maxBodyBytes: 1_048_576, timeout: 500,
+    }]));
+    expect(discoveryGuidance(check).join("\n")).toContain("milieu scan https://docs.other.example");
+    expect(discoveryGuidance(check).join("\n")).toContain("Docs Markdown");
+  });
+
+  it("records a docs-path-only index as guessed and rejects a Markdown alternate that served HTML", async () => {
+    const url = origin + "/docs";
+    const guess = url + "/llms.txt";
+    const alternate = origin + "/docs.md";
+    const html = guide + '<link rel="alternate" type="text/markdown" href="/docs.md">';
+    const responses = new Map([[url, makeSuccess(url, html)], [guess, text(guess, index, "text/plain")], [alternate, makeSuccess(alternate, guide)]]);
+    vi.mocked(httpGet).mockImplementation(async address => responses.get(address) ?? makeFailure(address));
+    const { check } = await checkDeveloperDocs(origin, '<a href="/docs">Docs</a>', 100);
+    expect(check.data?.supplementary).toMatchObject({ index: { url: guess, source: "docs-path", state: "verified" },
+      markdown: { url: alternate, state: "unverified" } });
+    expect(vi.mocked(httpGet).mock.calls.map(call => call[0]).filter(address => address === url)).toHaveLength(1);
+  });
+
+  it("reuses the cached root llms.txt including a failure and keeps an index HTML fallback unverified", async () => {
+    const home = '<a href="/docs">Docs</a>';
+    const doc = origin + "/docs";
+    const root = origin + "/llms.txt";
+    vi.mocked(httpGet).mockImplementation(async url => url === doc
+      ? makeSuccess(doc, guide + '<a href="/llms.txt">Index</a>') : makeFailure(url));
+    for (const [response, state] of [[makeFailure(root), "absent"],
+      [text(root, "<!doctype html><h1>Fake</h1>", "text/plain"), "unverified"]] as const) {
+      const { check } = await checkDeveloperDocs(origin, home, 100, makeSuccess(origin + "/", home), response);
+      expect(check.data?.supplementary).toMatchObject({ index: { url: root, source: "published-link", state } });
+    }
+    expect(vi.mocked(httpGet).mock.calls.map(call => call[0])).not.toContain(root);
+  });
+
+  it("records budget exhaustion as incomplete and reports Markdown only from its observed response", async () => {
+    const doc = origin + "/docs";
+    vi.mocked(httpGet).mockImplementation(async url => url === doc ? text(doc, "# API quickstart\nGET /catalog", "text/markdown") :
+      url === doc + "/llms.txt" ? { ok: false, error: { kind: "request_budget_exhausted", url, message: "denied" } } : makeFailure(url));
+    const { check } = await checkDeveloperDocs(origin, '<a href="/docs">Docs</a>', 100);
+    expect(check.data?.supplementary).toMatchObject({ index: { state: "incomplete", errorKind: "request_budget_exhausted" },
+      markdown: { url: doc, source: "docs-page", state: "verified" } });
+    expect(vi.mocked(httpGet).mock.calls).toHaveLength(6);
+  });
+
+  it("skips external, credential-bearing and query-bearing alternates without following them", async () => {
+    const unsafe = ['https://other.example/doc.md', 'https://u:secret@example.com/doc.md', '/doc.md?token=secret']
+      .map(href => '<link rel="alternate" type="text/markdown" href="' + href + '">').join("");
+    vi.mocked(httpGet).mockImplementation(async url => url === docs ? makeSuccess(docs, guide + unsafe) : makeFailure(url));
+    const { check } = await checkDeveloperDocs(origin, home, 100);
+    expect(check.data?.supplementary).not.toHaveProperty("markdown");
+    expect(JSON.stringify(check)).not.toContain("secret");
+    expect(vi.mocked(httpGet).mock.calls.every(([url]) => url.startsWith(origin + "/") && !url.includes("secret"))).toBe(true);
   });
 });

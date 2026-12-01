@@ -1,9 +1,10 @@
-import type { Check, HttpFailure } from "../../core/types.js";
+import type { Check, HttpFailure, HttpResponse } from "../../core/types.js";
 import { httpGet } from "../../utils/http-client.js";
 
 export interface LlmsTxtResult {
   check: Check;
   body: string | null;
+  response?: HttpResponse;
 }
 
 export interface LlmsContentQuality {
@@ -47,10 +48,13 @@ export async function checkLlmsTxt(
   baseUrl: string,
   timeout?: number,
 ): Promise<LlmsTxtResult> {
+  const response = await httpGet(`${baseUrl}/llms.txt`, { timeout });
+  return { ...gradeLlmsIndex(response), response };
+}
+
+export function gradeLlmsIndex(result: HttpResponse): LlmsTxtResult {
   const id = "llms_txt";
   const label = "llms.txt";
-
-  const result = await httpGet(`${baseUrl}/llms.txt`, { timeout });
 
   if (!result.ok) {
     return { check: failedFile(id, label, result), body: null };

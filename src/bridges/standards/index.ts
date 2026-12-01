@@ -90,6 +90,7 @@ export async function runStandardsBridge(ctx: ScanContext): Promise<BridgeResult
   ctx.shared.mcpDetected = mcpResult.detected;
   ctx.shared.sitemapUrls = sitemapResult.urls;
   ctx.shared.llmsTxtBody = llmsTxtResult.body;
+  ctx.shared.rootLlmsResponse = llmsTxtResult.response;
   ctx.shared.securityTxtBody = securityTxtResult.body;
 
   const checks: Check[] = [

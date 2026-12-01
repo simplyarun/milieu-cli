@@ -2,6 +2,8 @@ import type { Check, ScanContext } from "../../core/types.js";
 import { httpGet } from "../../utils/http-client.js";
 import { observeProbe, selectProbe, type Probe } from "./probe.js";
 
+import { observeOAuth } from "./oauth-metadata.js";
+
 const DOCS_URL_KEYS = ["docs_url", "documentation_url", "help_url", "docs", "documentation", "help", "more_info"];
 
 const id = "context_auth_legibility";
@@ -44,7 +46,12 @@ export async function checkAuthLegibility(ctx: ScanContext): Promise<Check> {
 
   if (!result.ok && attributable && result.error.kind === "http_error" &&
       result.response && (httpStatus === 401 || httpStatus === 403)) {
-    return gradeRejection(result.response, probe);
+    const check = gradeRejection(result.response, probe);
+    if (probe.probeSource === "protected_operation") {
+      const oauth = await observeOAuth(result.response.headers["www-authenticate"] ?? "", probe.probeUrl, probeTimeout);
+      if (oauth) check.data = { ...check.data, oauth };
+    }
+    return check;
   }
   if (result.ok && attributable && !html) {
     return {

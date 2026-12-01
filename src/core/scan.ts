@@ -21,11 +21,11 @@ export async function scan(url: string, options: ScanOptions = {}): Promise<Scan
   if (optionError) return { ok: false, error: { kind: "scan_failed", message: optionError } };
   const { domain, baseUrl } = normalized;
 
-  const ctx: ScanContext = { url, domain, baseUrl, options, shared: {} };
+  const ctx: ScanContext = { url, domain, baseUrl, options: { ...options }, shared: {} };
   const isSilent = options.silent ?? false;
   const spinner = ora({ text: "Scanning...", color: "cyan", isSilent }).start();
 
-  return runWithScanRequestContext(options, async () => {
+  return runWithScanRequestContext(ctx.options, async () => {
   try {
     spinner.text = "Bridge 1: Reachability...";
     const bridge1 = await runReachabilityBridge(ctx);
@@ -64,12 +64,13 @@ export async function scan(url: string, options: ScanOptions = {}): Promise<Scan
       : 0;
     const overallScoreLabel = overallScore >= 80 ? ("pass" as const) : overallScore >= 40 ? ("partial" as const) : ("fail" as const);
 
+    const requestContext = getScanRequestStats()!;
     const result: ScanResult = {
       ok: true,
       version: getVersion(), url, scannedOrigin: baseUrl, timestamp,
       durationMs: Math.round(performance.now() - start),
       overallScore, overallScoreLabel,
-      incomplete: (getScanRequestStats()?.denied ?? 0) > 0,
+      incomplete: requestContext.denied > 0, requestContext,
       bridges,
     };
 

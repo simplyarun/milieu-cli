@@ -48,7 +48,7 @@ function findingRow(f: DiffFinding): string {
       target = publicTarget(f.target);
     }
   } else if (evidence.kind === "coverage") {
-    const subject = { bridge: "Bridge", docs: "Documentation", linked: "Homepage link", fetched: "Documentation fetch",
+    const subject = { bridge: "Bridge", docs: "Documentation", linked: "Homepage link", fetched: "Docs-path response",
       package: "Package link" }[evidence.source];
     const describe = (state: string, rawTarget?: string) => {
       const resource = publicTarget(rawTarget);
@@ -73,13 +73,13 @@ function findingRow(f: DiffFinding): string {
     lines.push("Published routes to the OpenAPI contract: " + describe(evidence.before) + " → " + describe(evidence.after));
     target = publicTarget(evidence.contract);
   } else {
-    const subject = { linked: "Homepage documentation link", fetched: "Documentation fetch", package: "Package registry link" }[evidence.channel];
+    const subject = { linked: "Homepage documentation link", fetched: "Docs-path response", package: "Package registry link" }[evidence.channel];
     const absent = f.kind === "inconclusive" ? "unverified" : "not observed";
     lines.push(subject + ": " + (evidence.before ? "observed" : absent) + " → " + (evidence.after ? "observed" : absent));
     target = publicTarget(f.target, evidence.channel === "package");
     verify = {
       linked: "Compare the homepage links to developer documentation.",
-      fetched: "Compare the final responses from the developer documentation URLs.",
+      fetched: "Compare the final HTTP responses and the verified documentation inventory in both local reports.",
       package: "Compare the package links in both homepages and fetched developer docs.",
     }[evidence.channel];
   }
@@ -88,11 +88,19 @@ function findingRow(f: DiffFinding): string {
   return lines.join("\n");
 }
 
+function settingsLines(diff: ReportDiff): string[] {
+  if (!diff.settingsChanges?.length) return [];
+  const labels = { timeoutMs: "Request timeout (ms)", maxConcurrency: "Maximum concurrency", maxRequests: "Request cap" };
+  return ["Scanner configuration (base → candidate)", ...diff.settingsChanges.map(({setting, before, after}) =>
+    "  " + labels[setting] + ": " + (before ?? "unrecorded") + " → " + (after ?? "unrecorded"))];
+}
+
 function markdownSummary(diff: ReportDiff): string {
   const fence = String.fromCharCode(96).repeat(3);
   const version = /^\d{1,8}\.\d{1,8}\.\d{1,8}(?:-(?:rc|alpha|beta|next)\.\d{1,8})?$/.test(diff.version) ? diff.version : "unverified";
   const lines = ["## Milieu release comparison", "", fence + "text", "Base       " + publicOrigin(diff.baseOrigin),
     "Candidate  " + publicOrigin(diff.headOrigin), "Scanner    " + version];
+  lines.push(...settingsLines(diff));
   if (diff.baseIncomplete || diff.headIncomplete) {
     const which = [diff.baseIncomplete && "base", diff.headIncomplete && "candidate"].filter(Boolean).join(" and ");
     lines.push("Request budget exhausted in " + which + ". Coverage is incomplete.");
@@ -127,6 +135,7 @@ export function formatReportDiff(diff: ReportDiff, markdown = false): string {
     "Candidate  " + terminalText(diff.headOrigin),
     "Scanner    " + terminalText(diff.version),
   ];
+  lines.push(...settingsLines(diff));
   if (diff.baseIncomplete || diff.headIncomplete) {
     const reports = [diff.baseIncomplete && "base", diff.headIncomplete && "candidate"].filter(Boolean);
     lines.push("Request budget exhausted in " + reports.join(" and ") + ". Coverage is incomplete.");

@@ -1,0 +1,75 @@
+import type { HttpResponse, HttpSuccess } from "../../core/types.js";
+import { httpGet } from "../../utils/http-client.js";
+import { gradeLlmsIndex } from "../standards/llms-txt.js";
+import { isMarkdownContentType } from "../standards/markdown-negotiation.js";
+import { completeRepresentation, safeUrl, type DocFetch } from "./published-routes.js";
+
+export const DOCS_BODY_LIMIT = 1_048_576;
+
+export function boundedDocGet(url: URL, timeout?: number) {
+  return httpGet(url.href, { timeout, retry: false, maxRedirects: 0, maxBodyBytes: DOCS_BODY_LIMIT });
+}
+
+function stateOf(response: HttpResponse) {
+  if (response.ok) return completeRepresentation(response) ? "complete" : "incomplete";
+  const status = response.response?.status ?? response.error.statusCode;
+  return response.error.kind === "http_error" && (status === 404 || status === 410) ? "absent" : "incomplete";
+}
+
+function looksLikeHtml(body: string) {
+  return /^\s*(?:<!--[\s\S]*?-->\s*)*(?:<!doctype\s+html|<(?:html|head|body|div|main|p|section|article|title|h[1-6])\b)/i.test(body);
+}
+
+function markdownLinks(body: string, base: string) {
+  const links = new Set<string>();
+  // llms.txt section entries are Markdown list items containing a link.
+  for (const match of body.matchAll(/^\s*[-*+]\s+\[[^\]\n]*\]\(\s*(?:<([^>\n]+)>|([^\s)]+))[^)\n]*\)/gm)) {
+    const url = URL.parse(match[1] ?? match[2], base);
+    if (url && safeUrl(url)) links.add(url.origin + url.pathname);
+    if (links.size >= 32) break;
+  }
+  return [...links];
+}
+
+/** Only the first eligible published docs page contributes supplementary reads. */
+export async function discoverDocsFormats(
+  doc: DocFetch & { response: HttpSuccess }, origin: string, cache: Map<string, HttpResponse>, timeout?: number,
+) {
+  const page = new URL(doc.response.url);
+  const pageMarkdown = isMarkdownContentType(doc.response.headers) && !looksLikeHtml(doc.response.body);
+  const anchors = doc.document?.links ?? [];
+  const explicit = anchors.find(url => safeUrl(url) && url.origin === origin && /\/llms\.txt$/i.test(url.pathname));
+  const directory = page.pathname.endsWith("/") || /\.[^/]+$/.test(page.pathname) ? page.href : page.href + "/";
+  const indexUrl = explicit ?? new URL("llms.txt", directory);
+  async function read(url: URL) {
+    let result = cache.get(url.href);
+    if (!result) {
+      result = await boundedDocGet(url, timeout);
+      cache.set(url.href, result);
+    }
+    const state = result.ok && [...result.redirects, result.url].some(address => {
+      const hop = new URL(address);
+      return hop.origin !== origin || !safeUrl(hop);
+    }) ? "incomplete" : stateOf(result);
+    return { result, state };
+  }
+  const index = await read(indexUrl);
+  const indexResult = index.result;
+  const graded = indexResult.ok && index.state === "complete" && !looksLikeHtml(indexResult.body)
+    ? gradeLlmsIndex(indexResult) : undefined;
+  const links = graded?.body && indexResult.ok ? markdownLinks(graded.body, indexResult.url) : [];
+  const hasHeading = graded?.body && /^#\s+\S/.test(graded.body.trim());
+  const indexVerified = Boolean(hasHeading && (graded?.check.status === "pass" || links.length));
+  const indexState = index.state === "complete" ? (indexVerified ? "verified" : "unverified") : index.state;
+  const alternate = doc.document?.markdownAlternates.find(url => url.origin === origin && safeUrl(url));
+  let markdown: { url: string; source: string; state: string } | undefined;
+  if (pageMarkdown) {
+    markdown = { url: page.href, source: "docs-page", state: "verified" };
+  } else if (alternate) {
+    const { result, state } = await read(alternate);
+    const verified = result.ok && isMarkdownContentType(result.headers) && !!result.body.trim() && !looksLikeHtml(result.body);
+    markdown = { url: alternate.href, source: "published-alternate", state: state === "complete" ? (verified ? "verified" : "unverified") : state };
+  }
+  return { pageUrl: page.href, index: { url: indexUrl.href, source: explicit ? "published-link" : "docs-path",
+    state: indexState, links, ...(!indexResult.ok && { errorKind: indexResult.error.kind }) }, ...(markdown && { markdown }) };
+}

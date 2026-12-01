@@ -36,6 +36,8 @@ export interface DiffFinding extends Change {
   label: string;
 }
 
+const SCAN_SETTINGS = ["timeoutMs", "maxConcurrency", "maxRequests"] as const;
+
 export interface ReportDiff {
   baseOrigin: string;
   headOrigin: string;
@@ -43,6 +45,8 @@ export interface ReportDiff {
   headIncomplete: boolean;
   version: string;
   findings: DiffFinding[];
+  /** Numeric settings only. Counts describe execution and are not configuration changes. */
+  settingsChanges?: { setting: typeof SCAN_SETTINGS[number]; before: number | null; after: number | null }[];
 }
 
 function httpUrl(raw: unknown): URL | null {
@@ -497,5 +501,11 @@ export function compareReports(base: ScanResult, head: ScanResult, options: Diff
         evidence: { kind: "status", before: baseCheck?.status ?? null, after: headCheck?.status ?? null }, ...change });
     }
   }
-  return { version: base.version, baseOrigin, headOrigin, baseIncomplete: base.incomplete, headIncomplete: head.incomplete, findings };
+  const settingsChanges = SCAN_SETTINGS.flatMap(setting => {
+    const before = base.requestContext?.[setting] ?? null;
+    const after = head.requestContext?.[setting] ?? null;
+    return before === after ? [] : [{ setting, before, after }];
+  });
+  return { version: base.version, baseOrigin, headOrigin, baseIncomplete: base.incomplete, headIncomplete: head.incomplete,
+    findings, ...(settingsChanges.length && { settingsChanges }) };
 }

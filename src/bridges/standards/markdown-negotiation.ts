@@ -45,7 +45,7 @@ function parseContentSignal(
 /**
  * Check if a Content-Type header indicates markdown.
  */
-function isMarkdownContentType(headers: Record<string, string>): boolean {
+export function isMarkdownContentType(headers: Record<string, string>): boolean {
   const ct = (headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
   return ct === "text/markdown";
 }

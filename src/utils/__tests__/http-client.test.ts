@@ -145,7 +145,7 @@ describe("scan request context", () => {
       if (!second.ok) {
         expect(second.error.kind).toBe("request_budget_exhausted");
       }
-      expect(getScanRequestStats()).toEqual({ started: 1, denied: 1 });
+      expect(getScanRequestStats()).toMatchObject({ started: 1, denied: 1 });
     });
   });
 
@@ -159,7 +159,7 @@ describe("scan request context", () => {
       if (!result.ok) {
         expect(result.error.kind).toBe("timeout");
       }
-      expect(getScanRequestStats()).toEqual({ started: 2, denied: 0 });
+      expect(getScanRequestStats()).toMatchObject({ started: 2, denied: 0 });
     });
   });
 
@@ -173,7 +173,7 @@ describe("scan request context", () => {
       if (!result.ok) {
         expect(result.error.kind).toBe("timeout");
       }
-      expect(getScanRequestStats()).toEqual({ started: 1, denied: 0 });
+      expect(getScanRequestStats()).toMatchObject({ started: 1, denied: 0 });
     });
   });
 
@@ -632,6 +632,13 @@ describe("httpGet", () => {
   // Retry tests
   // -----------------------------------------------------------------------
   describe("retry logic", () => {
+    it("can limit a text GET to one attempt", async () => {
+      fetchSpy.mockResolvedValueOnce(mockResponse({ status: 500, statusText: "Server Error" }));
+      const result = await httpGet("https://example.com", { retry: false });
+      expect(result).toMatchObject({ ok: false, error: { statusCode: 500 } });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
     it("retries once on 500 and returns success on second attempt", async () => {
       fetchSpy
         .mockResolvedValueOnce(mockResponse({ status: 500, statusText: "Server Error" }))

@@ -269,6 +269,7 @@ describe("scan incomplete flag", () => {
     assertOk(result);
 
     expect(result.incomplete).toBe(false);
+    expect(result.requestContext).toEqual({ timeoutMs: 10_000, maxConcurrency: 8, maxRequests: 150, started: 0, denied: 0 });
     expect(result.scannedOrigin).toBe("https://example.com");
   });
 });
@@ -294,9 +295,11 @@ describe("scan incomplete flag under budget exhaustion", () => {
     vi.mocked(runStandardsBridge).mockResolvedValue(mockBridge2Normal);
     vi.mocked(runSeparationBridge).mockResolvedValue(mockBridge3Normal);
 
-    const result = await scan("https://example.com", { maxRequests: 1 });
+    const result = await scan("https://example.com", { maxRequests: 1, timeout: 8400, maxConcurrency: 2 });
     assertOk(result);
 
     expect(result.incomplete).toBe(true);
+    expect(result.requestContext).toEqual({ timeoutMs: 8400, maxConcurrency: 2, maxRequests: 1, started: 1, denied: 1 });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
   });
 });

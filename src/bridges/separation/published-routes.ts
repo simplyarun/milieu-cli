@@ -18,44 +18,71 @@ export function isDeveloperDocsLink(url: URL): boolean {
   return /^(?:docs|developers?)\.[^.]+\./i.test(url.hostname) || DOC_PATHS.some(path => docPathMatches(url, path));
 }
 
-/** Internal observations. Raw link URLs are never serialized in route evidence. */
+export type DocState = "verified" | "homepage-fallback" | "login-interstitial" | "unverified" | "absent" | "incomplete";
+export interface DocFetch {
+  requestedUrl: string;
+  response: HttpResponse;
+  state?: DocState;
+  document?: ReturnType<typeof readDocument>;
+}
 export interface PublishedSources {
   homeLinks: URL[];
-  docs: Array<{ requestedUrl: string; response: HttpResponse }>;
+  docs: DocFetch[];
+}
+
+export function safeUrl(url: URL): boolean {
+  return (url.protocol === "https:" || url.protocol === "http:") && !url.search && !url.username && !url.password;
+}
+
+export function readDocument(body: string, documentUrl?: string) {
+  const document = parse(body);
+  type Node = DefaultTreeAdapterTypes.ChildNode;
+  const nodes: { node: Node; heading: boolean; form: boolean }[] =
+    [...document.childNodes].reverse().map(node => ({node, heading: false, form: false}));
+  const hrefs = new Set<string>();
+  const alternates = new Set<string>();
+  const headings: string[] = [];
+  const visible: string[] = [];
+  let passwordForm = false;
+  let hasForm = false;
+  let base: string | undefined;
+  while (nodes.length) {
+    const { node, heading, form } = nodes.pop()!;
+    if (node.nodeName === "#text" && "value" in node) {
+      if (heading) headings.push(node.value);
+      else visible.push(node.value);
+    }
+    if (!("tagName" in node)) continue;
+    const tag = node.tagName;
+    if (node.namespaceURI !== "http://www.w3.org/1999/xhtml" ||
+      ["template", "script", "style", "noscript"].includes(tag) || node.attrs.some(a => a.name === "hidden")) continue;
+    const attr = (name: string) => node.attrs.find(a => a.name === name)?.value;
+    const href = attr("href");
+    if (tag === "base" && href !== undefined) base ??= URL.parse(href, documentUrl)?.href ?? documentUrl;
+    if (tag === "a" && href !== undefined) hrefs.add(href);
+    if (tag === "link" && href !== undefined && attr("rel")?.toLowerCase().split(/\s+/).includes("alternate") &&
+      attr("type")?.split(";")[0].trim().toLowerCase() === "text/markdown") alternates.add(href);
+    if (tag === "form") hasForm = true;
+    if (form && tag === "input" && attr("type")?.toLowerCase() === "password") passwordForm = true;
+    for (let i = node.childNodes.length - 1; i >= 0; --i) {
+      nodes.push({ node: node.childNodes[i], heading: heading || /^(title|h[1-3])$/.test(tag), form: form || tag === "form" });
+    }
+  }
+  function resolve(raw: Set<string>) {
+    const urls = new Map<string, URL>();
+    for (const href of raw) {
+      const url = URL.parse(href, base ?? documentUrl);
+      if (!url || !["http:", "https:"].includes(url.protocol)) continue;
+      url.hash = "";
+      urls.set(url.href, url);
+    }
+    return [...urls.values()];
+  }
+  return { links: resolve(hrefs), markdownAlternates: resolve(alternates), headings: headings.join(" "), text: visible.join(" "), passwordForm, hasForm };
 }
 
 export function htmlLinks(body: string, documentUrl?: string): URL[] {
-  const document = parse(body);
-  const nodes: DefaultTreeAdapterTypes.ChildNode[] = [...document.childNodes].reverse();
-  const hrefs = new Set<string>();
-  let base: string | undefined;
-  while (nodes.length) {
-    const element = nodes.pop()!;
-    if (!("tagName" in element)) continue;
-    if (element.namespaceURI === "http://www.w3.org/1999/xhtml") {
-      if (element.tagName === "template") continue;
-      if (element.tagName === "a" || element.tagName === "base") {
-        const href = element.attrs.find(attribute => attribute.name === "href")?.value;
-        if (href !== undefined) {
-          if (element.tagName === "base") base ??= URL.parse(href, documentUrl)?.href ?? documentUrl;
-          else hrefs.add(href);
-        }
-      }
-    }
-    for (let i = element.childNodes.length - 1; i >= 0; --i) nodes.push(element.childNodes[i]);
-  }
-  const urls = new Map<string, URL>();
-  for (const href of hrefs) {
-    const url = URL.parse(href, base ?? documentUrl);
-    if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) continue;
-    url.hash = "";
-    urls.set(url.href, url);
-  }
-  return [...urls.values()];
-}
-
-function safeUrl(url: URL): boolean {
-  return !url.search && !url.username && !url.password;
+  return readDocument(body, documentUrl).links;
 }
 
 function cleanFetch(response: HttpSuccess): boolean {
@@ -71,7 +98,35 @@ function isCompleteHtml(response: HttpSuccess): boolean {
   return completeRepresentation(response) && response.headers["content-type"]?.split(";")[0].trim().toLowerCase() === "text/html";
 }
 
-function docFetchFor(link: URL, docs: PublishedSources["docs"]) {
+const DOC_HEADING = /\b(?:documentation|docs|api reference|developer (?:guide|portal)|quick[ -]?start|getting started|integration guide)\b/i;
+const DOC_CONTENT = /\b(?:API|endpoint|SDK|guide|install|curl|integration|reference|tutorial|authentication|GET|POST|OpenAPI)\b/i;
+
+export function classifyDoc(doc: DocFetch, homeUrl?: string, homeBody?: string, ownHomepage = false): DocState {
+  const response = doc.response;
+  if (!response.ok) {
+    const code = response.response?.status ?? response.error.statusCode;
+    return response.error.kind === "http_error" && (code === 404 || code === 410) ? "absent" : "incomplete";
+  }
+  if (!completeRepresentation(response) || !cleanFetch(response)) return "incomplete";
+  const url = new URL(response.url);
+  const home = homeUrl && URL.parse(homeUrl);
+  if (!ownHomepage && ((home && url.origin === home.origin && url.pathname === home.pathname) ||
+    (homeBody?.trim() && homeBody.trim() === response.body.trim()))) return "homepage-fallback";
+  const type = response.headers["content-type"]?.split(";")[0].trim().toLowerCase();
+  if (type === "text/markdown" && !/^\s*</.test(response.body)) {
+    const lines = response.body.split(/\r?\n/);
+    const heading = lines.some(line => /^#{1,3}\s/.test(line) && DOC_HEADING.test(line));
+    const content = lines.filter(line => !/^\s*#/.test(line)).join(" ");
+    return heading && DOC_CONTENT.test(content) ? "verified" : "unverified";
+  }
+  if (type !== "text/html") return "unverified";
+  const parsed = doc.document ??= readDocument(response.body, response.url);
+  if (parsed.passwordForm || (parsed.hasForm && /\/(?:sign[-_]?in|log[-_]?in)(?:\/|$)/i.test(url.pathname) &&
+      /\b(?:sign in|log in|login)\b/i.test(parsed.text))) return "login-interstitial";
+  return DOC_HEADING.test(parsed.headings) && DOC_CONTENT.test(parsed.text) ? "verified" : "unverified";
+}
+
+export function docFetchFor(link: URL, docs: PublishedSources["docs"]) {
   return docs.find(({ requestedUrl, response }) => requestedUrl === link.href ||
     (response.ok && (response.url === link.href || response.redirects.includes(link.href))));
 }
@@ -80,8 +135,7 @@ export function linkedDocWasFetched(sources: PublishedSources, homepage: HttpSuc
   return isCompleteHtml(homepage) && cleanFetch(homepage) && sources.homeLinks.some(link => {
     if (!isDeveloperDocsLink(link) || !safeUrl(link)) return false;
     const doc = docFetchFor(link, sources.docs);
-    return doc?.response.ok === true && doc.response.url !== homepage.url &&
-      isCompleteHtml(doc.response) && cleanFetch(doc.response);
+    return !!doc && (doc.state ?? classifyDoc(doc, homepage.url, homepage.body)) === "verified";
   });
 }
 
@@ -133,10 +187,15 @@ export function contractRoutes(
       continue;
     }
     if (!cleanFetch(doc.response) || !isCompleteHtml(doc.response)) { complete = false; continue; }
-    if (doc.response.url === homepage.url || readDocs.has(doc.response.url)) continue;
+    const state = doc.state ?? classifyDoc(doc, homepage.url, homepage.body);
+    if (state !== "verified") {
+      if (state === "incomplete" || state === "unverified") complete = false;
+      continue;
+    }
+    if (readDocs.has(doc.response.url)) continue;
     readDocs.add(doc.response.url);
     const source = new URL(doc.response.url);
-    inspectLinks(source.origin + source.pathname, htmlLinks(doc.response.body, source.href));
+    inspectLinks(source.origin + source.pathname, (doc.document ?? readDocument(doc.response.body, source.href)).links);
   }
   capability.routes = [...routes.values()];
   return { capabilities: [capability], complete, catalogVerified };

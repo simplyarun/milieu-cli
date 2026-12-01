@@ -121,7 +121,7 @@ describe("scan() scoring is monotone and reproducible", () => {
         new Response("<html><body>" + body + "</body></html>", { status, headers: { "content-type": "text/html" } });
       if (url.origin === origin) {
         if (url.pathname === "/") return html('<a href="/docs">Developer docs</a>');
-        if (url.pathname === "/docs") return html(link + sdk + commonSdk, docsStatus);
+        if (url.pathname === "/docs") return html("<h1>API quickstart</h1><p>Install the client to list projects.</p>" + link + sdk + commonSdk, docsStatus);
         if (url.pathname === "/openapi.json") return new Response(OPENAPI_SPEC, { headers: { "content-type": "application/json" } });
       }
       return new Response("", { status: 404 });

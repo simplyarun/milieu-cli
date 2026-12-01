@@ -5,6 +5,7 @@ vi.mock("../../../utils/http-client.js", () => ({
   httpGet: vi.fn(),
 }));
 
+import { robotsInventoryLines } from "../../../render/robots-inventory.js";
 import { runReachabilityBridge } from "../index.js";
 import { httpGet } from "../../../utils/http-client.js";
 
@@ -53,6 +54,8 @@ describe("runReachabilityBridge under request-budget exhaustion", () => {
     expect(byId.meta_robots.status).toBe("error");
     expect(byId.x_robots_tag.status).toBe("error");
     expect(byId.robots_txt.status).toBe("error");
+    expect(byId.robots_txt.data?.directiveInventory).toEqual({ coverage: "unavailable" });
+    expect(robotsInventoryLines(byId.robots_txt).join(" ")).toContain("unavailable");
   });
 
   it("reports page controls as unmeasured on a failed page request", async () => {
@@ -91,5 +94,42 @@ describe("runReachabilityBridge under request-budget exhaustion", () => {
     } });
     expect((await runReachabilityBridge(makeCtx())).abortReason).toBe("ssrf_blocked");
     expect(mockHttpGet).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("robots declarations by purpose", () => {
+  async function withRobots(body: string, incomplete = false) {
+    mockHttpGet.mockReset();
+    mockHttpGet.mockImplementation(async url => url.endsWith("/robots.txt") ? {
+      ...makeSuccess(url), ok: true, url, status: 200, headers: { "content-type": "text/plain" }, body,
+      ...(incomplete && { bodyIncomplete: true }), redirects: [], durationMs: 1,
+    } : makeSuccess(url));
+    const bridge = await runReachabilityBridge(makeCtx());
+    // Each request uses the normal scanner identity; no per-token HTTP probes.
+    expect(mockHttpGet.mock.calls.map(([url]) => url)).toEqual(["https://example.com", "https://example.com", "https://example.com/robots.txt"]);
+    expect(mockHttpGet.mock.calls.every(([, options]) => !options?.headers)).toBe(true);
+    return { bridge, robots: bridge.checks.find(c => c.id === "robots_txt")! };
+  }
+  it.each(["allow", "disallow"] as const)("preserves opposite user-directed and training rules (%s user)", async userRule => {
+    const trainingRule = userRule === "allow" ? "disallow" : "allow";
+    const common = "User-agent: *\nDisallow: /archive\nUser-agent: GPTBot\n" + trainingRule + ": /";
+    const { bridge, robots } = await withRobots(common + "\nUser-agent: ChatGPT-User\n" + userRule + ": /");
+    const withoutUserRule = await withRobots(common);
+    expect(bridge.score).toBe(withoutUserRule.bridge.score);
+    expect(bridge.checks.map(c => c.id)).toEqual(withoutUserRule.bridge.checks.map(c => c.id));
+    expect(robots.data?.directiveInventory).toMatchObject({ coverage: "parsed", agents: expect.arrayContaining([
+      { token: "ChatGPT-User", purpose: "user-directed", matchedToken: "ChatGPT-User", ruleCount: 1, rules: [{ type: userRule, path: "/" }] },
+      { token: "GPTBot", purpose: "training", matchedToken: "GPTBot", ruleCount: 1, rules: [{ type: trainingRule, path: "/" }] },
+      { token: "Claude-SearchBot", purpose: "search", matchedToken: "*", ruleCount: 1, rules: [{ type: "disallow", path: "/archive" }] },
+    ]) });
+    const lines = robotsInventoryLines(robots).join("\n");
+    expect(lines).toContain("ChatGPT-User: " + userRule + " /");
+    expect(lines).toContain("search · OAI-SearchBot (wildcard group): disallow /archive");
+    expect(lines).toContain("Actual access depends");
+  });
+  it("withholds declarations when the file was only partially received", async () => {
+    const { robots } = await withRobots("User-agent: *\nAllow: /", true);
+    expect(robots.data?.directiveInventory).toEqual({ coverage: "incomplete" });
+    expect(robotsInventoryLines(robots).join(" ")).toContain("complete /robots.txt");
   });
 });

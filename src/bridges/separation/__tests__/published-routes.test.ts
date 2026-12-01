@@ -7,7 +7,8 @@ const endpoint = origin + "/definitions/v1";
 const contract: Check = { id: "openapi_spec", label: "OpenAPI", status: "pass", data: { documentUrl: endpoint } };
 const anchor = (href: string) => '<a href="' + href + '">link</a>';
 const page = (url: string, body: string): HttpSuccess => ({
-  ok: true, status: 200, url, redirects: [], headers: { "content-type": "text/html" }, body, durationMs: 1,
+  ok: true, status: 200, url, redirects: [], headers: { "content-type": "text/html" },
+  body: url === origin + "/" ? body : "<h1>API reference</h1><p>Use GET /v1/catalog to retrieve the sample.</p>" + body, durationMs: 1,
 });
 
 function observe(home: HttpSuccess, docs: HttpResponse[], check = contract, targets = [endpoint]) {

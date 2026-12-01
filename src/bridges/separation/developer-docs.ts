@@ -1,121 +1,95 @@
-import type { Check, ContentSource, HttpSuccess } from "../../core/types.js";
-import { completeRepresentation, DOC_PATHS, docPathMatches, isDeveloperDocsLink, htmlLinks, type PublishedSources } from "./published-routes.js";
+import type { Check, ContentSource, HttpResponse, HttpSuccess } from "../../core/types.js";
+import { classifyDoc, completeRepresentation, DOC_PATHS, docFetchFor, docPathMatches, isDeveloperDocsLink,
+  readDocument, safeUrl, type DocFetch, type PublishedSources } from "./published-routes.js";
+import { boundedDocGet, DOCS_BODY_LIMIT, discoverDocsFormats } from "./docs-discovery.js";
 import { httpGet } from "../../utils/http-client.js";
 
-/** Maximum body size for developer docs page fetches (1 MB) */
-const DEV_DOCS_MAX_BODY = 1_048_576;
-
-/** Result of developer docs check, including page bodies for downstream use */
 export interface DeveloperDocsResult {
   check: Check;
   pages: ContentSource[];
   routeSources?: PublishedSources;
 }
 
-/**
- * Detect developer documentation via path probing and link scanning.
- *
- * Probes 5 well-known documentation paths with GET requests in parallel
- * (capped at 1 MB body). Also scans homepage HTML for links pointing to
- * documentation paths. Returns pass if any path is reachable or linked,
- * fail otherwise.
- *
- * Returns both the check result and page bodies (ContentSource[]) for
- * downstream content scanning by other Bridge 3 checks.
- *
- * This is the only async check module in Bridge 3 -- it requires HTTP.
- */
+function displayUrl(raw: string) {
+  const url = new URL(raw);
+  return url.origin + url.pathname;
+}
+
+/** Keep the published inventory, observed fetches, and verified documentation independently attributable. */
 export async function checkDeveloperDocs(
-  baseUrl: string,
-  html: string,
-  timeout?: number,
-  homepage: string | HttpSuccess | null = baseUrl,
+  baseUrl: string, html: string, timeout?: number, homepage: string | HttpSuccess | null = baseUrl,
+  rootIndex?: HttpResponse,
 ): Promise<DeveloperDocsResult> {
-  const id = "developer_docs";
-  const label = "Developer Documentation";
-  const pageUrl = typeof homepage === "string" ? homepage : homepage?.url ?? null;
+  const origin = new URL(baseUrl).origin;
+  const pageUrl = typeof homepage === "string" ? homepage : homepage?.url;
   const linksMeasured = typeof homepage === "string" || (homepage !== null && completeRepresentation(homepage));
-
-  // Probe all 5 paths in parallel with GET requests (1 MB cap)
-  const results = await Promise.all(
-    DOC_PATHS.map((path) =>
-      httpGet(new URL(path, baseUrl).href, { timeout, maxBodyBytes: DEV_DOCS_MAX_BODY }),
-    ),
-  );
-
-  // Filter to reachable paths (2xx responses) and collect page bodies
-  const reachablePaths: string[] = [];
-  const fetchedUrls = new Set<string>();
-  const pages: ContentSource[] = [];
-  let fetchesComplete = true;
-  for (let i = 0; i < DOC_PATHS.length; i++) {
-    const response = results[i];
-    if (response.ok) {
-      if (!completeRepresentation(response)) fetchesComplete = false;
-      reachablePaths.push(DOC_PATHS[i]);
-      const url = new URL(response.url);
-      fetchedUrls.add(url.origin + url.pathname);
-      pages.push({ content: response.body, source: DOC_PATHS[i] });
-    } else {
-      const status = response.response?.status ?? response.error.statusCode;
-      if (status !== 404 && status !== 410) fetchesComplete = false;
-    }
-  }
-
-  // Also scan homepage HTML for documentation links
-  const homeLinks = htmlLinks(html, pageUrl ?? baseUrl);
+  const homeDocument = readDocument(html, pageUrl ?? baseUrl);
+  const homeLinks = homeDocument.links;
   const linkedDocs = homeLinks.filter(isDeveloperDocsLink);
-  const linkedPaths = DOC_PATHS.filter(path => linkedDocs.some(url => docPathMatches(url, path)));
-  const linkedUrls = [...new Set(linkedDocs.map(url => url.origin + url.pathname))];
-  const routeSources = {
-    homeLinks,
-    docs: results.map((response, i) => ({ requestedUrl: new URL(DOC_PATHS[i], baseUrl).href, response })),
-  };
-
-  // Combine both signals (dedup)
-  const allFound = [...new Set([...reachablePaths, ...linkedPaths])];
-  const data = {
-    paths: allFound, linkedUrls, fetchedUrls: [...fetchedUrls],
-    linksMeasured, fetchesComplete,
-  };
-
-  if (!allFound.length && !linkedUrls.length) {
-    if (!fetchesComplete || !linksMeasured) {
-      const budgetDenied = results.some((r) => !r.ok && r.error.kind === "request_budget_exhausted");
-      return {
-        check: {
-          id,
-          label,
-          status: "error",
-          detail: budgetDenied
-            ? "Developer documentation probes skipped: scan request budget exhausted"
-            : "Developer documentation could not be fully measured",
-          data,
-        },
-        pages: [], routeSources,
-      };
-    }
-    return {
-      check: {
-        id,
-        label,
-        status: "fail",
-        detail: "No developer documentation found",
-        data,
-      },
-      pages: [], routeSources,
-    };
+  const linkedUrls = [...new Set(linkedDocs.map(url => displayUrl(url.href)))];
+  const externalOrigins = [...new Set(linkedDocs.filter(url => safeUrl(url) && url.origin !== origin).map(url => url.origin))];
+  const first = linkedDocs.find(url => safeUrl(url) && url.origin === origin);
+  const docs: DocFetch[] = await Promise.all(DOC_PATHS.map(async path => {
+    const requestedUrl = new URL(path, baseUrl).href;
+    return { requestedUrl, response: await httpGet(requestedUrl, { timeout, maxBodyBytes: DOCS_BODY_LIMIT }) };
+  }));
+  // A docs origin can present its genuine documentation at its own observed homepage.
+  let ownHome: DocFetch | undefined;
+  if (homepage && typeof homepage !== "string" && safeUrl(new URL(homepage.url)) &&
+      new URL(homepage.url).origin === origin && isDeveloperDocsLink(new URL(homepage.url))) {
+    ownHome = { requestedUrl: homepage.url, response: homepage, document: homeDocument };
+    ownHome.state = classifyDoc(ownHome, undefined, undefined, true);
+    if (ownHome.state === "verified") docs.unshift(ownHome);
   }
-
-  return {
-    check: {
-      id,
-      label,
-      status: "pass",
-      detail: allFound.length ? `Developer documentation detected: ${allFound.join(", ")}` :
-        `Published documentation link: ${linkedUrls[0]}`,
-      data,
-    },
-    pages, routeSources,
+  let selected = first ? docFetchFor(first, docs) : undefined;
+  if (first && !selected && linksMeasured) {
+    selected = { requestedUrl: first.href, response: await boundedDocGet(first, timeout) };
+    docs.push(selected);
+  }
+  const cache = new Map<string, HttpResponse>();
+  if (rootIndex) cache.set(new URL("/llms.txt", origin).href, rootIndex);
+  const pages: ContentSource[] = [];
+  const fetchedUrls = new Set<string>();
+  const verifiedUrls = new Set<string>();
+  const verifiedPaths = new Set<string>();
+  const observations = docs.map(doc => {
+    const response = doc.response;
+    const state = doc.state ??= classifyDoc(doc, pageUrl, html);
+    const requestedUrl = displayUrl(doc.requestedUrl);
+    cache.set(doc.requestedUrl, response);
+    const finalUrl = displayUrl(response.ok ? response.url : response.error.url);
+    const status = response.ok ? response.status : response.response?.status ?? response.error.statusCode;
+    if (response.ok) {
+      fetchedUrls.add(finalUrl);
+      if (safeUrl(new URL(response.url))) cache.set(response.url, response);
+      if (state === "verified") {
+        verifiedPaths.add(new URL(doc.requestedUrl).pathname);
+        if (!verifiedUrls.has(finalUrl)) pages.push({ content: response.body,
+          source: new URL(finalUrl).origin === origin ? new URL(finalUrl).pathname : finalUrl });
+        verifiedUrls.add(finalUrl);
+      }
+    }
+    return { requestedUrl, finalUrl, status, state, ...(!response.ok && { errorKind: response.error.kind }) };
+  });
+  const fetchesComplete = !observations.some(item => item.state === "incomplete");
+  const paths = [...new Set([...verifiedPaths, ...DOC_PATHS.filter(path => linkedDocs.some(url => docPathMatches(url, path)))])];
+  const supplementary = linksMeasured && selected?.state === "verified" && selected.response.ok &&
+    new URL(selected.response.url).origin === origin && selected.response.redirects.every(raw => new URL(raw).origin === origin)
+    ? await discoverDocsFormats({ ...selected, response: selected.response }, origin, cache, timeout) : undefined;
+  const data = { paths, linkedUrls, fetchedUrls: [...fetchedUrls], verifiedUrls: [...verifiedUrls], linksMeasured,
+    fetchesComplete, observations, externalOrigins, ...(supplementary && { supplementary }) };
+  const status = verifiedUrls.size || linkedUrls.length ? "pass" : !fetchesComplete || !linksMeasured ? "error" : "fail";
+  const destination = selected ?? docs.find(doc => doc.state && doc.state !== "absent");
+  const destinationDetail: Record<string, string> = {
+    "homepage-fallback": "returned the homepage", "login-interstitial": "returned a sign-in page",
+    unverified: "returned a page with unverified documentation", absent: "returned a missing document",
+    incomplete: "could not be fully measured",
   };
+  const destinationNote = destination?.state && destinationDetail[destination.state];
+  const detail = verifiedUrls.size ? "Verified developer documentation at " + [...verifiedUrls][0] :
+    linkedUrls.length ? "Published documentation link: " + (first?.href ?? linkedUrls[0]) +
+      (selected && destinationNote ? " (" + destinationNote + ")" : "") :
+    destinationNote && destination ? displayUrl(destination.requestedUrl) + " " + destinationNote :
+    status === "error" ? "Developer documentation could not be fully measured" : "No document at the checked documentation paths";
+  return { check: { id: "developer_docs", label: "Developer Documentation", status, detail, data }, pages, routeSources: { homeLinks, docs } };
 }

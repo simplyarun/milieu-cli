@@ -169,6 +169,7 @@ describe("runSeparationBridge", () => {
       "<html>test</html>",
       expect.anything(),
       "https://example.org/landing/",
+      undefined,
     );
   });
 
@@ -194,6 +195,7 @@ describe("runSeparationBridge", () => {
       expect.any(String),
       expect.anything(),
       null,
+      undefined,
     );
   });
 
@@ -206,6 +208,7 @@ describe("runSeparationBridge", () => {
       expect.any(String),
       8000,
       null,
+      undefined,
     );
   });
 
@@ -221,6 +224,7 @@ describe("runSeparationBridge", () => {
       "",
       expect.anything(),
       null,
+      undefined,
     );
   });
 

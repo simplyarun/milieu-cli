@@ -34,6 +34,47 @@ describe("offline diff command", () => {
     await rm(directory, { recursive: true, force: true });
   });
 
+  it.each([[], ["--markdown"], ["--json"]])("reports configuration changes independently of product findings in %j", async (...flags: string[]) => {
+    const base = scanReport();
+    const context = { timeoutMs: 10000, maxConcurrency: 8, maxRequests: 150, started: 5, denied: 0 };
+    const [a, b] = ["base.json", "head.json"].map(f => join(directory, f));
+    await Promise.all([writeFile(a, JSON.stringify({ ...base, requestContext: context })),
+      writeFile(b, JSON.stringify({ ...base, requestContext: { ...context, timeoutMs: 1500, maxConcurrency: 3, maxRequests: 20, started: 6 } }))]);
+    const output = await runDiff(a, b, ...flags);
+    if (flags.includes("--json")) {
+      expect(JSON.parse(output)).toMatchObject({ findings: [], settingsChanges: [
+        { setting: "timeoutMs", before: 10000, after: 1500 }, { setting: "maxConcurrency", before: 8, after: 3 },
+        { setting: "maxRequests", before: 150, after: 20 },
+      ] });
+    } else {
+      expect(output).toContain("Scanner configuration");
+      expect(output).toContain("Request timeout (ms): 10000 → 1500");
+      expect(output).toContain("Maximum concurrency: 8 → 3");
+      expect(output).toContain("Request cap: 150 → 20");
+    }
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it("keeps archived reports comparable and never infers missing settings or treats counts as configuration", async () => {
+    const old = scanReport();
+    const a = join(directory, "base.json");
+    const b = join(directory, "head.json");
+    const context = { timeoutMs: 3000, maxConcurrency: 2, maxRequests: 50, started: 12, denied: 0 };
+    await Promise.all([writeFile(a, JSON.stringify(old)), writeFile(b, JSON.stringify(old))]);
+    expect(JSON.parse(await runDiff(a, b, "--json"))).not.toHaveProperty("settingsChanges");
+    vi.restoreAllMocks();
+    await writeFile(b, JSON.stringify({ ...old, requestContext: context }));
+    expect(JSON.parse(await runDiff(a, b, "--json")).settingsChanges[0]).toEqual({ setting: "timeoutMs", before: null, after: 3000 });
+    vi.restoreAllMocks();
+    await writeFile(a, JSON.stringify({ ...old, requestContext: { ...context, started: 7 } }));
+    const equal = JSON.parse(await runDiff(a, b, "--json"));
+    expect(equal).not.toHaveProperty("settingsChanges");
+    expect(equal.findings).toEqual([]);
+    expect(process.exitCode).toBeUndefined();
+    await writeFile(a, JSON.stringify({ ...old, requestContext: { ...context, denied: 3 } }));
+    await expect(readReport(a)).rejects.toThrow("invalid scan request context");
+  });
+
   it("reads both files, pairs preview origins, and renders literal Markdown for a changed check", async () => {
     const base = scanReport();
     const head = scanReport("https://head.example");

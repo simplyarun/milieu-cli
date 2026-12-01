@@ -7,7 +7,7 @@ import { httpGet } from "../../utils/http-client.js";
 
 export interface McpResult {
   check: Check;
-  /** Whether MCP support was detected (endpoint or content signals) */
+  /** Whether the probe returned a recognized MCP declaration */
   detected: boolean;
 }
 
@@ -46,159 +46,79 @@ function scanForMcpSignals(body: string): string[] {
   return matched;
 }
 
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
-
-/**
- * Detect MCP support via endpoint probe and content scanning.
- *
- * Detection tiers:
- * 1. **pass**: `/.well-known/mcp.json` found with valid MCP structure
- * 2. **partial**: No endpoint, but page content or llms.txt contains MCP signals
- * 3. **fail**: Nothing found
- *
- * Endpoint probe takes priority — if it returns pass, content scan is skipped.
- */
-export async function checkMcpEndpoint(
-  baseUrl: string,
-  timeout?: number,
-  pageBody?: string,
-  llmsTxtBody?: string,
-  endpointResponse?: HttpResponse,
-): Promise<McpResult> {
-  const id = "mcp_endpoint";
-  const label = "MCP Endpoint";
-
-  // --- Tier 1: Endpoint probe at /.well-known/mcp.json ---
-
-  const result = endpointResponse ?? await httpGet(`${baseUrl}/.well-known/mcp.json`, {
-    timeout,
-    headers: { Accept: "application/json" },
-  });
-
-  if (result.ok) {
-    let parsed: Record<string, unknown>;
-    try {
-      const value = JSON.parse(result.body);
-      parsed = value && typeof value === "object" && !Array.isArray(value) ? value : {};
-    } catch {
-      // Fall through to content scanning
-      parsed = {};
-    }
-
-    // Server Card format (SEP-1649)
-    if (parsed.serverInfo && parsed.transport) {
-      const serverName = (parsed.serverInfo as Record<string, unknown>).name;
-      const name = typeof serverName === "string" ? serverName : "unknown";
-      const detail = `MCP Server Card: ${name}`;
-      return {
-        check: {
-          id,
-          label,
-          status: "pass",
-          detail: `MCP endpoint found: ${detail}`,
-          data: { detail },
-        },
-        detected: true,
-      };
-    }
-
-    // Legacy / alternative format
-    if (parsed.mcp_version || parsed.mcpServers) {
-      const detail = "MCP configuration detected";
-      return {
-        check: {
-          id,
-          label,
-          status: "pass",
-          detail: `MCP endpoint found: ${detail}`,
-          data: { detail },
-        },
-        detected: true,
-      };
-    }
-
-    // MCP primitives
-    if (parsed.tools || parsed.resources || parsed.prompts) {
-      const detail = "MCP primitives detected";
-      return {
-        check: {
-          id,
-          label,
-          status: "pass",
-          detail: `MCP endpoint found: ${detail}`,
-          data: { detail },
-        },
-        detected: true,
-      };
-    }
-
-    // Valid JSON but no MCP fields
-    if (Object.keys(parsed).length > 0) {
-      return {
-        check: {
-          id,
-          label,
-          status: "partial",
-          detail: "MCP endpoint found but structure unclear",
-          data: { detail: "JSON found but no MCP fields" },
-        },
-        detected: false,
-      };
-    }
-  }
-
-  // --- Tier 2: Content scanning (pageBody + llmsTxtBody) ---
-
-  const allSignals: string[] = [];
-  let source: string | undefined;
-
-  if (pageBody) {
-    const signals = scanForMcpSignals(pageBody);
-    if (signals.length > 0) {
-      allSignals.push(...signals);
-      source = "homepage";
-    }
-  }
-
-  if (llmsTxtBody) {
-    const signals = scanForMcpSignals(llmsTxtBody);
-    if (signals.length > 0) {
-      // Deduplicate signals across sources
-      for (const s of signals) {
-        if (!allSignals.includes(s)) allSignals.push(s);
-      }
-      source = source ? `${source}, llms.txt` : "llms.txt";
-    }
-  }
-
-  if (allSignals.length > 0) {
-    return {
-      check: {
-        id,
-        label,
-        status: "partial",
-        detail: `MCP references detected in ${source}: ${allSignals.join(", ")}`,
-        data: { signals: allSignals, source },
-      },
-      detected: true,
-    };
-  }
-
-  // --- Nothing found ---
-
-  // Content scanning above costs zero requests, so it always runs; only the
-  // final verdict distinguishes "endpoint absent" from "probe never ran".
-  if (!result.ok && result.error.kind === "request_budget_exhausted") {
-    return {
-      check: { id, label, status: "error", detail: "MCP endpoint probe skipped: scan request budget exhausted (no content signals found)" },
-      detected: false,
-    };
-  }
-
+type Fields = Record<string, unknown>;
+function record(value: unknown): value is Fields {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+function text(value: unknown): value is string {
+  return typeof value === "string" && !!value.trim();
+}
+function validServer(value: unknown): boolean {
+  if (!record(value)) return false;
+  if (text(value.command)) return (value.type === undefined || value.type === "stdio") &&
+    (value.args === undefined || (Array.isArray(value.args) && value.args.every(text)));
+  if (value.type !== undefined && !["http", "sse", "streamable-http"].includes(String(value.type))) return false;
+  const url = text(value.url) ? URL.parse(value.url) : null;
+  return !!url && ["https:", "http:"].includes(url.protocol);
+}
+function readDeclaration(body: string) {
+  let value: unknown;
+  try { value = JSON.parse(body); } catch { return; }
+  if (!record(value)) return;
+  const transports = Array.isArray(value.transport) ? value.transport : [value.transport];
+  const serverCard = record(value.serverInfo) && text(value.serverInfo.name) &&
+    transports.some(transport => record(transport) && text(transport.type) && validServer(transport));
+  const servers = record(value.mcpServers) && Object.entries(value.mcpServers).some(([name, config]) => text(name) && validServer(config));
+  const tools = Array.isArray(value.tools) ? value.tools.filter((tool): tool is Fields & { name: string } =>
+    record(tool) && text(tool.name) && record(tool.inputSchema) && tool.inputSchema.type === "object") : [];
+  const resources = Array.isArray(value.resources) && value.resources.some(resource =>
+    record(resource) && text(resource.name) && text(resource.uri) && URL.canParse(resource.uri));
+  const prompts = Array.isArray(value.prompts) && value.prompts.some(prompt => record(prompt) && text(prompt.name));
+  if (!(serverCard || servers || tools.length || resources || prompts)) return;
+  // Classify explicitly named actions conservatively. A transport or generic tool has no proven purpose.
+  const names = tools.map(tool => tool.name.toLowerCase().replace(/[.\s-]+/g, "_"));
   return {
-    check: { id, label, status: "fail", detail: "No MCP endpoint found" },
-    detected: false,
+    kind: serverCard ? "server card" : servers ? "server configuration" : "primitives",
+    docsSearch: names.some(name => /^(?:search_(?:docs|documentation)|(?:docs|documentation)_search)$/.test(name)),
+    productActions: names.some(name => /^(?:create|update|delete|list|get|read|submit|cancel)_[a-z0-9_]+$/.test(name) &&
+      !/(?:^|_)(?:docs|documentation)(?:_|$)/.test(name)),
+  };
+}
+
+/** The scored observation is a declaration at the checked path. No protocol session is initiated. */
+export async function checkMcpEndpoint(
+  baseUrl: string, timeout?: number, pageBody?: string, llmsTxtBody?: string, endpointResponse?: HttpResponse,
+): Promise<McpResult> {
+  const requestedUrl = new URL("/.well-known/mcp.json", baseUrl).href;
+  const result = endpointResponse ?? await httpGet(requestedUrl, { timeout, headers: { Accept: "application/json" } });
+  const references = [
+    { source: "homepage", signals: scanForMcpSignals(pageBody ?? "") },
+    { source: "llms.txt", signals: scanForMcpSignals(llmsTxtBody ?? "") },
+  ].filter(reference => reference.signals.length);
+  const statusCode = result.ok ? result.status : result.response?.status ?? result.error.statusCode;
+  const destination = URL.parse(result.ok ? result.url : result.error.url);
+  const finalUrl = destination && ["https:", "http:"].includes(destination.protocol)
+    ? destination.origin + destination.pathname : undefined;
+  const attributable = destination?.origin === new URL(requestedUrl).origin && !destination.username && !destination.password;
+  const complete = attributable && result.ok && result.status >= 200 && result.status < 300 && result.status !== 206 &&
+    !result.bodyIncomplete && result.headers["content-range"] === undefined;
+  const declaration = complete ? readDeclaration(result.body) : undefined;
+  const absent = attributable && finalUrl === requestedUrl && !destination?.search && !result.ok && result.error.kind === "http_error" && (statusCode === 404 || statusCode === 410);
+  const probeState = declaration ? "declared" : complete ? "unrecognized" : absent ? "absent" : "unmeasured";
+  const reason = !attributable ? "response outside the scanned origin" : result.ok ? "incomplete response" : result.error.kind;
+  const details = {
+    declared: "MCP declaration advertised (" + declaration?.kind + ")",
+    unrecognized: "No recognized MCP declaration at /.well-known/mcp.json",
+    absent: "Declaration probe returned HTTP " + statusCode + " at " + finalUrl,
+    unmeasured: "MCP declaration probe unmeasured (" + reason + ")",
+  };
+  const detail = details[probeState] + (references.length ? ". MCP text reference in " + references.map(r => r.source).join(", ") : "");
+  return {
+    detected: !!declaration,
+    check: { id: "mcp_endpoint", label: "MCP Endpoint", status: declaration ? "pass" : probeState === "unmeasured" ? "error" : "fail", detail,
+      data: { requestedUrl, finalUrl, statusCode, probeState, declaration: !!declaration, references, connectionVerified: false,
+        ...(declaration && { declarationKind: declaration.kind }),
+        capabilities: { productActions: declaration?.productActions ?? false, docsSearch: declaration?.docsSearch ?? false },
+        ...(!result.ok && { errorKind: result.error.kind }) } },
   };
 }

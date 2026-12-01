@@ -1,4 +1,4 @@
-import type { BridgeResult, Check, ContentSource, HttpSuccess, ScanContext } from "../../core/types.js";
+import type { BridgeResult, Check, ContentSource, HttpResponse, HttpSuccess, ScanContext } from "../../core/types.js";
 import { checkApiPresence } from "./api-presence.js";
 import { contractRoutes, linkedDocWasFetched } from "./published-routes.js";
 import { summarizeSeparation } from "./evidence-summary.js";
@@ -46,6 +46,7 @@ export async function runSeparationBridge(
     pageBody,
     ctx.options.timeout,
     homepage ?? (ctx.shared.pageUrl as string | undefined) ?? (typeof ctx.shared.pageBody === "string" ? ctx.baseUrl : null),
+    ctx.shared.rootLlmsResponse as HttpResponse | undefined,
   );
 
   // Await async check (need pages for content sources)

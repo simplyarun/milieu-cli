@@ -99,6 +99,17 @@ export interface ScanContext {
   shared: Record<string, unknown>;
 }
 
+/** Effective scan-wide baseline for HTTP probes and the coordinator's physical attempt counts.
+ * Individual probes can have shorter deadlines.
+ */
+export interface ScanRequestSummary {
+  timeoutMs: number;
+  maxConcurrency: number;
+  maxRequests: number;
+  started: number;
+  denied: number;
+}
+
 /** A completed scan -- this is the JSON output public API contract */
 export interface ScanResult {
   /** Discriminant: a completed scan. Mirrors HttpResponse's `ok` field. */
@@ -111,6 +122,8 @@ export interface ScanResult {
   scannedOrigin: string;
   /** True when the scan request budget ran out and at least one probe was skipped — treat affected checks as unmeasured, not failing */
   incomplete: boolean;
+  /** Absent from reports produced before request context was recorded. */
+  requestContext?: ScanRequestSummary;
   /** ISO 8601 timestamp when scan started */
   timestamp: string;
   /** Total scan duration in milliseconds */

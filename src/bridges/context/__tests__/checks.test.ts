@@ -604,3 +604,70 @@ describe("context checks under request-budget exhaustion", () => {
     expect(check.status).toBe("error");
   });
 });
+
+describe("protected operation OAuth metadata inventory", () => {
+  const origin = "https://example.com";
+  const metadata = origin + "/.well-known/oauth-protected-resource/api";
+  const issuer = origin + "/tenant";
+  const serverUrl = origin + "/.well-known/oauth-authorization-server/tenant";
+  const header = 'Basic realm="a,b", Bearer realm="api", resource_metadata="' + metadata + '"';
+  const valid = { resource: origin + "/api", authorization_servers: [issuer] };
+  const server = { issuer, registration_endpoint: origin + "/register", device_authorization_endpoint: origin + "/device",
+    token_endpoint: origin + "/token" };
+  beforeEach(() => { mockHttpGet.mockReset(); });
+  function setup(challenge: string, resource: unknown = valid, authorization = server) {
+    mockHttpGet.mockImplementation(async url => {
+      if (url === origin + "/api") return makeErrorResponse(401, { "www-authenticate": challenge });
+      if (url === metadata && resource === null) return makeFailure(503);
+      if (url !== metadata && url !== serverUrl) throw new Error("Unexpected metadata request");
+      return makeSuccess(JSON.stringify(url === metadata ? resource : authorization), { "content-type": "application/json" }, 200, url);
+    });
+  }
+  it("binds the selected protected GET and issuer, with two direct metadata GETs and zero action requests", async () => {
+    setup(header);
+    const check = await checkAuthLegibility(withApiOperation());
+    expect(check.status).toBe("partial");
+    expect(check.data?.oauth).toMatchObject({ verification: "verified", issuer, resourceMetadata: metadata,
+      registrationEndpoint: origin + "/register", deviceAuthorizationEndpoint: origin + "/device" });
+    expect(mockHttpGet.mock.calls.map(([url]) => url)).toEqual([origin + "/api", metadata, serverUrl]);
+    for (const [,opts] of mockHttpGet.mock.calls.slice(1)) expect(opts).toMatchObject({ retry: false, maxRedirects: 0 });
+  });
+  it.each([metadata, serverUrl])("treats a ranged HTTP 200 metadata document as incomplete", async partial => {
+    setup(header);
+    const original = mockHttpGet.getMockImplementation()!;
+    mockHttpGet.mockImplementation(async (url, opts) => {
+      const response = await original(url, opts);
+      if (url === partial && response.ok) response.headers["content-range"] = "bytes 0-60/140";
+      return response;
+    });
+    expect((await checkAuthLegibility(withApiOperation())).data?.oauth).toMatchObject({ verification: "unavailable" });
+    expect(mockHttpGet).toHaveBeenCalledTimes(partial === metadata ? 2 : 3);
+  });
+  it.each([
+    ["wrong resource", { ...valid, resource: origin + "/other" }, server, "invalid_binding", 2],
+    ["wrong issuer", valid, { ...server, issuer: origin + "/other" }, "invalid_binding", 3],
+    ["external issuer", { ...valid, authorization_servers: ["https://identity.example"] }, server, "external", 2],
+    ["unavailable document", null, server, "unavailable", 2],
+  ] as const)("retains %s without associating an endpoint", async (_name, resource, as, verification, calls) => {
+    setup(header, resource, as);
+    const check = await checkAuthLegibility(withApiOperation());
+    expect(check.data?.oauth).toMatchObject({ verification });
+    expect(check.data?.oauth).not.toHaveProperty("registrationEndpoint");
+    expect(mockHttpGet).toHaveBeenCalledTimes(calls);
+  });
+  it.each(['ApiKey realm="catalog"', 'Bearer realm="api", Basic resource_metadata="' + metadata + '"'])("ignores metadata outside a Bearer challenge", async value => {
+    setup(value);
+    expect((await checkAuthLegibility(withApiOperation())).data?.oauth).toBeUndefined();
+    expect(mockHttpGet).toHaveBeenCalledTimes(1);
+  });
+  it("retains an external protected-resource metadata link without fetching it", async () => {
+    setup('Bearer resource_metadata="https://auth.example/metadata"');
+    expect((await checkAuthLegibility(withApiOperation())).data?.oauth).toMatchObject({ verification: "external" });
+    expect(mockHttpGet).toHaveBeenCalledTimes(1);
+  });
+  it("keeps a challenge on a fallback GET separate from protected-operation metadata", async () => {
+    setup(header);
+    expect((await checkAuthLegibility(makeCtx())).data?.oauth).toBeUndefined();
+    expect(mockHttpGet).toHaveBeenCalledTimes(1);
+  });
+});

@@ -28,6 +28,14 @@ function validateReport(value: unknown): asserts value is ScanResult {
       !Array.isArray(value.bridges) || value.bridges.length !== BRIDGES.length) {
     throw new Error("expected a five-bridge scan report with version, scannedOrigin and incomplete");
   }
+  if (value.requestContext !== undefined) {
+    const ctx = value.requestContext;
+    const integer = (n: unknown, min: number): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= min;
+    if (!isRecord(ctx) || !integer(ctx.timeoutMs, 1) || ctx.timeoutMs > 2_147_483_647 ||
+        !integer(ctx.maxConcurrency, 1) || !integer(ctx.maxRequests, 1) || !integer(ctx.started, 0) ||
+        !integer(ctx.denied, 0) || ctx.started > ctx.maxRequests || (ctx.denied > 0) !== value.incomplete ||
+        (ctx.denied > 0 && ctx.started !== ctx.maxRequests)) throw new Error("invalid scan request context");
+  }
   const bridgeIds = new Set<number>();
   for (const bridge of value.bridges) {
     if (!isRecord(bridge) || typeof bridge.id !== "number" || !Number.isInteger(bridge.id) ||
