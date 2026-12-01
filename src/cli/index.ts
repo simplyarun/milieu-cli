@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { Command } from "commander";
+import { Command, CommanderError } from "commander";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { scan } from "../core/scan.js";
@@ -7,6 +7,7 @@ import { compareReports } from "../core/diff.js";
 import { validateScanOptions } from "../core/scan-options.js";
 import type { ScanFailure } from "../core/types.js";
 import { getVersion } from "../core/version.js";
+import { addJourney } from "./journey-commands.js";
 import { readReport } from "./read-report.js";
 import { formatReportDiff } from "../render/format-diff.js";
 import { formatScanOutput } from "../render/format-scan.js";
@@ -125,6 +126,7 @@ export function buildProgram(): Command {
       }
     });
 
+  addJourney(program);
   return program;
 }
 
@@ -136,5 +138,13 @@ try {
   // No on-disk entry point.
 }
 if (entry === fileURLToPath(import.meta.url)) {
-  await buildProgram().parseAsync(process.argv);
+  try {
+    await buildProgram().parseAsync(process.argv);
+  } catch (error) {
+    if (!(error instanceof CommanderError) || process.argv[2] !== "journey") throw error;
+    if (error.exitCode !== 0) {
+      const { writeJourneyError } = await import("../journey/cli.js");
+      writeJourneyError("INVALID_ARGUMENT", error.message, process.argv.slice(3).includes("--json"));
+    }
+  }
 }

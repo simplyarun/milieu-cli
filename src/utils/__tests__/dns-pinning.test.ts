@@ -7,7 +7,7 @@ vi.mock("../ssrf.js", () => ({
   validateDns: vi.fn(async () => ({ safe: true, ip: "127.0.0.1" })),
 }));
 
-import { httpGet, pinnedLookup } from "../http-client.js";
+import { httpGet, httpGetBytes, pinnedLookup, RequestCoordinator } from "../http-client.js";
 
 describe("pinnedLookup DNS contract", () => {
   // Node's net.connect (Happy Eyeballs) calls lookup(host, {all:true}, cb) and
@@ -39,9 +39,16 @@ describe("httpGet transport (real undici fetch through the pinned dispatcher)", 
   let server: Server;
   let port: number;
   let onOversizeClose: () => void;
+  let onStatusClose: () => void;
 
   beforeAll(async () => {
     server = createServer((req, res) => {
+      if (req.url === "/status-only") {
+        res.once("close", onStatusClose);
+        res.writeHead(503, {"server":"cloudflare", "content-type":"text/plain"});
+        res.write("ignored failure body");
+        return;
+      }
       if (req.url === "/over-limit") {
         res.once("close", onOversizeClose);
         res.writeHead(200, { "content-length": 1024 });
@@ -68,6 +75,19 @@ describe("httpGet transport (real undici fetch through the pinned dispatcher)", 
     const closed = new Promise<void>((resolve) => { onOversizeClose = resolve; });
     const res = await httpGet(`http://pinned.invalid:${port}/over-limit`, { maxBodyBytes: 8 });
     expect(res).toMatchObject({ ok: false, error: { kind: "body_too_large" } });
+    await closed;
+  });
+
+  it("preserves a Journey status across a pinned socket and closes the unread stream", async () => {
+    const closed = new Promise<void>(resolve => { onStatusClose = resolve; });
+    const coordinator = new RequestCoordinator(1, 10);
+    const result = await httpGetBytes(`http://pinned.invalid:${port}/status-only`, {
+      publicProductRead:true, retry:false, maxRedirects:0, coordinator,
+      signal:new AbortController().signal, maxBodyBytes:8,
+    });
+    expect(result).toMatchObject({ok:false,error:{kind:"http_error",statusCode:503}});
+    expect(result).not.toHaveProperty("response");
+    expect(coordinator.startedCount).toBe(1);
     await closed;
   });
 

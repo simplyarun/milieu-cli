@@ -74,9 +74,20 @@ export class RequestCoordinator {
     readonly maxRequests = 150,
   ) {}
 
-  acquire(): Promise<boolean> {
+  acquire(signal?: AbortSignal): Promise<boolean> {
     return new Promise((resolve) => {
-      this.waiting.push(resolve);
+      if (signal?.aborted) return resolve(false);
+      const complete = (granted: boolean) => {
+        signal?.removeEventListener("abort", abort);
+        resolve(granted);
+      };
+      const abort = () => {
+        const at = this.waiting.indexOf(complete);
+        if (at >= 0) this.waiting.splice(at, 1);
+        complete(false);
+      };
+      signal?.addEventListener("abort", abort, { once: true });
+      this.waiting.push(complete);
       this.drain();
     });
   }
@@ -262,17 +273,21 @@ async function readBodyBytes(
   response: Response,
   maxBytes: number,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<Uint8Array | null> {
   if (!response.body) return new Uint8Array();
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let totalBytes = 0;
   let timedOut = false;
-  const timeoutId = setTimeout(() => {
+  const stop = () => {
     timedOut = true;
     void reader.cancel().catch(() => {});
-  }, timeoutMs);
+  };
+  const timeoutId = setTimeout(stop, timeoutMs);
+  signal?.addEventListener("abort", stop, { once: true });
   try {
+    signal?.throwIfAborted();
     while (true) {
       const { done, value } = await reader.read();
       if (timedOut) throw new DOMException("Body read timed out", "TimeoutError");
@@ -283,6 +298,7 @@ async function readBodyBytes(
     }
   } finally {
     clearTimeout(timeoutId);
+    signal?.removeEventListener("abort", stop);
     try { await reader.cancel(); } catch { /* already closed */ }
   }
   return Buffer.concat(chunks, totalBytes);
@@ -334,6 +350,9 @@ interface FetchInternalOptions {
   headers: Record<string, string>;
   body?: string;
   coordinator: RequestCoordinator;
+  signal?: AbortSignal;
+  retry?: boolean;
+  publicProductRead?: boolean;
 }
 
 async function fetchOnce(url: string, options: FetchInternalOptions, binary?: false): Promise<HttpResponse>;
@@ -358,8 +377,14 @@ async function fetchOnce(
   for (let hop = 0; hop <= options.maxRedirects; hop++) {
     // SSRF pre-flight at every hop
     const hostname = new URL(currentUrl).hostname;
-    const ssrfResult = await validateDns(hostname, options.dnsCache);
+    const ssrfResult = options.publicProductRead || options.signal
+      ? await validateDns(hostname, options.dnsCache, { signal: options.signal, publicOnly: options.publicProductRead })
+      : await validateDns(hostname, options.dnsCache);
+    if (options.signal?.aborted) return classifyFetchError(options.signal.reason, currentUrl);
     if (!ssrfResult.safe) {
+      if (options.publicProductRead && ssrfResult.error === "DNS resolution failed: DNS lookup timed out") {
+        return { ok: false, error: { kind: "timeout", message: "DNS lookup timed out", url: currentUrl } };
+      }
       // Distinguish DNS failure from SSRF block
       const kind = ssrfResult.error.startsWith("DNS resolution failed")
         ? "dns" as const
@@ -367,8 +392,9 @@ async function fetchOnce(
       return { ok: false, error: { kind, message: ssrfResult.error, url: currentUrl } };
     }
 
-    const granted = await options.coordinator.acquire();
+    const granted = await options.coordinator.acquire(options.signal);
     if (!granted) {
+      if (options.signal?.aborted) return classifyFetchError(options.signal.reason, currentUrl);
       return { ok: false, error: { kind: "request_budget_exhausted", message: "Scan request budget exhausted", url: currentUrl } };
     }
     // Pin the connection to the IP validateDns just approved (SSRF hardening).
@@ -378,7 +404,7 @@ async function fetchOnce(
         method: options.method,
         // Manual redirects: required for SSRF re-validation at each hop and redirect chain tracking
         redirect: "manual",
-        signal: AbortSignal.timeout(options.timeout),
+        signal: options.signal ?? AbortSignal.timeout(options.timeout),
         headers,
         dispatcher,
         // POST body (only sent on first request, not on redirects)
@@ -388,6 +414,17 @@ async function fetchOnce(
       };
       // The fetch implementation and dispatcher must share Undici's handler contract.
       const response = await undiciFetch(currentUrl, init);
+
+      // A Journey needs only the observed status of a rejection. Never
+      // follow its Location or consume its error body. Generic CDN headers
+      // alone do not establish that a challenge blocked the operation.
+      if (options.publicProductRead) {
+        const blocked = response.status === 429 || response.headers.get("cf-mitigated")?.toLowerCase() === "challenge";
+        if (blocked || response.status < 200 || response.status >= 300) {
+          return { ok: false, error: { kind: blocked ? "bot_protected" : "http_error",
+            message: `HTTP ${response.status}`, statusCode: response.status, url: currentUrl } };
+        }
+      }
 
       // Only follow redirect statuses, and only for GET and HEAD requests.
       if (response.status >= 300 && response.status < 400) {
@@ -471,15 +508,24 @@ async function fetchOnce(
       if (contentLength && parseInt(contentLength, 10) > options.maxBodyBytes) {
         return {
           ok: false,
-          error: { kind: "body_too_large", message: `Response body exceeds ${options.maxBodyBytes} bytes`, url: currentUrl },
+          error: { kind: "body_too_large", message: `Response body exceeds ${options.maxBodyBytes} bytes`, url: currentUrl,
+            ...(options.publicProductRead && {statusCode: response.status}) },
         };
       }
 
       // Stream body with early cancellation at maxBodyBytes and hard timeout
       if (binary) {
-        const bytes = await readBodyBytes(response, options.maxBodyBytes, options.timeout);
+        let bytes: Uint8Array | null;
+        try {
+          bytes = await readBodyBytes(response, options.maxBodyBytes, options.timeout, options.signal);
+        } catch (error) {
+          if (!options.publicProductRead) throw error;
+          return {ok: false, error: { kind: options.signal?.aborted ? "timeout" : "unknown",
+            statusCode: response.status, message: "Body read interrupted", url: currentUrl }};
+        }
         if (bytes === null) {
-          return { ok: false, error: { kind: "body_too_large", message: `Response body exceeds ${options.maxBodyBytes} bytes`, url: currentUrl } };
+          return { ok: false, error: { kind: "body_too_large", message: `Response body exceeds ${options.maxBodyBytes} bytes`, url: currentUrl,
+            ...(options.publicProductRead && {statusCode: response.status}) } };
         }
         return { ...base, body: bytes };
       }
@@ -532,7 +578,7 @@ async function fetchWithRetry(
 ): Promise<HttpResponse | HttpBytesResponse> {
   const result = await fetchOnce(url, options, binary);
 
-  if (isRetriable(result)) {
+  if (options.retry !== false && isRetriable(result)) {
     // Skip the retry when the budget cannot grant it — and never let a
     // denied retry mask the genuine first-attempt failure, which may drive
     // scan-abort decisions (e.g. connection_refused).
@@ -611,7 +657,7 @@ export async function httpGet(
 /** Binary counterpart for internal consumers such as compressed sitemaps. */
 export async function httpGetBytes(
   url: string,
-  options?: Partial<HttpGetOptions>,
+  options?: Partial<HttpGetOptions> & { signal?: AbortSignal; retry?: boolean; publicProductRead?: boolean },
 ): Promise<HttpBytesResponse> {
   const context = scanRequestContext.getStore();
   const timeout = options?.timeout ?? DEFAULT_OPTIONS.timeout;
@@ -623,6 +669,8 @@ export async function httpGetBytes(
   const start = performance.now();
   const result = await fetchWithRetry(url, {
     method: "GET", timeout, maxRedirects, maxBodyBytes, dnsCache, coordinator, headers,
+    retry: options?.retry, publicProductRead: options?.publicProductRead,
+    signal: options?.signal && AbortSignal.any([options.signal, AbortSignal.timeout(timeout)]),
   }, true);
   if (result.ok) return { ...result, durationMs: Math.round(performance.now() - start) };
   return result;
