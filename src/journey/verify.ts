@@ -1,5 +1,6 @@
 import type { ApiCase, GroundedCase, JourneyCase, JsonScalar } from "./case.js";
 import type { Assessment, Assertion, EvidenceEvent, Verdict } from "./contracts.js";
+import type { ExcerptRead } from "./excerpt.js";
 import type { Decision } from "./decision.js";
 import { clip, normalize } from "./document.js";
 
@@ -7,6 +8,7 @@ import { clip, normalize } from "./document.js";
 export interface Observation {
   event: EvidenceEvent;
   text?: string;
+  excerpt?: ExcerptRead;
   clipped?: boolean;
   json?: unknown;
   originalJson?: unknown;
@@ -179,6 +181,39 @@ function verifyGrounded(
   }
   return assess(assertions);
 }
+function verifyDocsExcerpt(c: ApiCase, earlier: Observation[], apiId: string): Assertion {
+  const expected = normalize(c.expect.requiredDocsExcerpt!);
+  const reads = earlier.filter((o) => o.event.kind === "page" && o.event.path === c.expect.requiredDocsPath);
+  const match = reads.find((o) => o.excerpt?.matched !== undefined);
+  if (match?.excerpt) {
+    return {
+      ...check("api.docs_excerpt", "pass", expected, match.excerpt.matched!, [match.event.id, apiId]),
+      coverage: match.excerpt.coverage,
+    };
+  }
+  // A complete miss cannot establish absence across a different unknown read.
+  const unknown = reads.find((o) => !o.excerpt || o.excerpt.coverage !== "complete");
+  const source = unknown ?? reads[0];
+  const coverage = source ? (source.excerpt?.coverage ?? "unavailable") : "not-read";
+  const reason = {
+    complete: "DOCS_EXCERPT_MISSING",
+    clipped: "INCOMPLETE_BODY",
+    redacted: "REDACTED_EVIDENCE",
+    unavailable: source?.event.code ?? "DOCUMENT_UNAVAILABLE",
+    "not-read": "DOCS_NOT_OBSERVED",
+  }[coverage];
+  return {
+    ...check(
+      "api.docs_excerpt",
+      coverage === "complete" ? "fail" : "inconclusive",
+      expected,
+      missing,
+      source ? [source.event.id, apiId] : [apiId],
+      reason,
+    ),
+    coverage,
+  };
+}
 export function verifyFinish(
   c: JourneyCase,
   d: Decision,
@@ -207,16 +242,16 @@ export function verifyFinish(
   if (!apis.length) return missingSource("api.evidence", c.expect.apiPath, all, finishId);
   const results = apis.map((api) => {
     const checks: Assertion[] = [];
+    const earlier = all.slice(0, all.indexOf(api));
     if (c.expect.requiredDocsPath) {
-      const docs = all
-        .slice(0, all.indexOf(api))
-        .find(
-          (o) =>
-            o.event.kind === "page" && o.event.path === c.expect.requiredDocsPath && o.text !== undefined,
-        );
+      const pages = earlier.filter(
+        (o) => o.event.kind === "page" && o.event.path === c.expect.requiredDocsPath,
+      );
+      const docs = pages.find((o) => o.text !== undefined);
       const blocked = docs
         ? undefined
-        : unavailable(all.slice(0, all.indexOf(api)), "page", c.expect.requiredDocsPath);
+        : (unavailable(earlier, "page", c.expect.requiredDocsPath) ??
+          (c.expect.requiredDocsExcerpt ? pages[0] : undefined));
       checks.push(
         check(
           "api.docs",
@@ -224,9 +259,12 @@ export function verifyFinish(
           c.expect.requiredDocsPath,
           docs?.event.path ?? missing,
           docs ? [docs.event.id, api.event.id] : [api.event.id, ...(blocked ? [blocked.event.id] : [])],
-          docs ? undefined : (blocked?.event.code ?? "DOCS_ORDER"),
+          docs ? undefined : (blocked?.event.code ?? (blocked ? "DOCUMENT_UNAVAILABLE" : "DOCS_ORDER")),
         ),
       );
+    }
+    if (c.expect.requiredDocsExcerpt) {
+      checks.push(verifyDocsExcerpt(c, earlier, api.event.id));
     }
     checks.push(...verifyApi(c, api).assertions);
     if (!checks.some((a) => a.verdict === "inconclusive"))

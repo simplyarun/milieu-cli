@@ -16,6 +16,7 @@ import {
   type RunReport,
 } from "./contracts.js";
 import { actorInstructions, decisionRepair, parseDecision } from "./decision.js";
+import { examineExcerpt } from "./excerpt.js";
 import { clip, normalize, readDocument } from "./document.js";
 import { isCanonicalPath, isDocsPath } from "./scope.js";
 import { operational, verifyApi, verifyFinish, type Observation } from "./verify.js";
@@ -209,6 +210,16 @@ class Execution {
       }
       obs.text = clip(doc.text, bytes);
       obs.clipped = obs.text !== doc.text;
+      if (c.kind === "api_read" && c.expect.requiredDocsExcerpt && path === c.expect.requiredDocsPath) {
+        obs.excerpt = examineExcerpt(
+          doc.original,
+          doc.text,
+          obs.text,
+          bytes,
+          c.expect.requiredDocsExcerpt,
+          c.expect.apiPath,
+        );
+      }
       event.preview = obs.clipped ? "Partial document observation" : "Complete document observation";
       return { ...event, text: obs.text, clipped: obs.clipped, links };
     } catch (err) {
@@ -318,7 +329,7 @@ export async function runJourney(c: JourneyCase, options: RunOptions): Promise<R
   }
   const start = performance.now();
   const report: RunReport = {
-    schemaVersion: 1,
+    schemaVersion: c.kind === "api_read" && c.expect.requiredDocsExcerpt ? 2 : 1,
     kind: "journey_run",
     mode,
     runId: randomUUID(),
@@ -333,11 +344,14 @@ export async function runJourney(c: JourneyCase, options: RunOptions): Promise<R
         ? {
             apiPath: c.expect.apiPath,
             requiredDocsPath: c.expect.requiredDocsPath ?? null,
+            ...(c.expect.requiredDocsExcerpt && {
+              requiredDocsExcerptDigest: stringDigest(normalize(c.expect.requiredDocsExcerpt)),
+            }),
             assertionIds: c.expect.assertions.map((a) => a.id),
           }
         : { sourcePath: c.expect.sourcePath, disposition: c.expect.disposition },
     target: { ...target, name: options.target },
-    runner: { version: getVersion(), policyVersion: "journeys-2", budgets },
+    runner: { version: getVersion(), policyVersion: "journeys-3", budgets },
     model: backend.identity,
     attempts: [],
     counts: { planned: repeat, pass: 0, fail: 0, inconclusive: 0, notStarted: repeat },

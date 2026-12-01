@@ -41,7 +41,7 @@ const cases = [
     targets: Object.fromEntries(Object.entries(targets).map(([name, t]) => [name, { ...t, apiOrigin: t.docsOrigin }])),
     scope: { docsPathPrefixes, apiPaths: ["/v1/items.json"] },
     prompt: "Use the quickstart to retrieve the example catalog. Cite the response.",
-    expect: { requiredDocsPath: "/docs/quickstart.html", apiPath: "/v1/items.json", status: 200,
+    expect: { requiredDocsPath: "/docs/quickstart.html", requiredDocsExcerpt: "GET /v1/items.json", apiPath: "/v1/items.json", status: 200,
       assertions: [{ id: "items-array", pointer: "/items", op: "type", type: "array" },
         { id: "first-sku", pointer: "/items/0/sku", op: "equals", value: "DEMO-001" }] } }
 ];

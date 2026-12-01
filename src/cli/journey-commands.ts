@@ -31,6 +31,8 @@ export function addJourney(program: Command): void {
     .requiredOption("--provider <provider>", "ollama or openai")
     .requiredOption("--model <id>", "Model identifier")
     .option("--repeat <n>", "Number of fresh serial attempts, 1 through 10", "1");
+  command("inspect", "Explain one saved Journey run offline").argument("<run.json>")
+    .option("--verbose", "Show every assertion and the ordered event trace");
   command("compare", "Compare two completed reports offline")
     .argument("<baseline.json>").argument("<candidate.json>")
     .option("--gate", "Exit 1 for a matched direct API control regression");

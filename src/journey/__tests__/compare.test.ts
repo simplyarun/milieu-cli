@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { caseFingerprint } from '../case.js';
+import { caseFingerprint, stringDigest } from '../case.js';
 import { compareRuns } from '../compare.js';
 import type { RunReport } from '../contracts.js';
 import { caseTemplate, fixtureBackend, fixtureTransport, runFixture } from '../demo.js';
@@ -80,7 +80,12 @@ describe('matched offline comparisons', () => {
     ['changing model', r => { r.model.resolved.push('changed'); }],
     ['unknown model', r => { r.model.resolved = []; }],
     ['control path', r => {
-      if ('apiPath' in r.requirements) r.requirements.apiPath = '/v2/items';
+      if ('apiPath' in r.requirements) {
+        r.requirements.apiPath = '/v2/items';
+        r.requirements.requiredDocsExcerptDigest = stringDigest('GET /v2/items');
+        const excerpt = r.attempts[0].assertions.find(a => a.id === 'api.docs_excerpt')!;
+        excerpt.expected = excerpt.observed = 'GET /v2/items';
+      }
       for (const e of [...r.attempts[0].events, ...r.control!.events]) if (e.kind === 'api') e.path = '/v2/items';
     }],
     ['control assertion order', r => {
@@ -205,7 +210,7 @@ describe('loaded evidence consistency', () => {
     c.expect.requiredDocsPath = c.startPath;
     const run = await runJourney(c, { mode: 'scripted', target: 'baseline', repeat: 1, backend: fixtureBackend(),
       transport: () => async (url, signal) => url.pathname === c.startPath ?
-        { status: 200, mediaType: 'text/plain', body: Buffer.from('Read /v1/items') } : fixtureTransport('api_read', 'working')(url, signal) });
+        { status: 200, mediaType: 'text/plain', body: Buffer.from('Read with GET /v1/items') } : fixtureTransport('api_read', 'working')(url, signal) });
     expect(run.counts.pass).toBe(1);
     expect(compareRuns(run, run, true).exitCode).toBe(0);
   });

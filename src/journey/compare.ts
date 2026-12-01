@@ -23,6 +23,7 @@ function matchedControls(left: Control, right: Control): boolean {
 }
 function compatibility(a: RunReport, b: RunReport): string[] {
   const differences: string[] = [];
+  if (a.schemaVersion !== b.schemaVersion) differences.push('run schema version');
   if (a.status !== 'completed' || b.status !== 'completed') differences.push('cancelled run');
   if (a.mode !== b.mode) differences.push('mode');
   if (a.caseKind !== b.caseKind || a.caseId !== b.caseId || a.caseFingerprint !== b.caseFingerprint) differences.push('case identity or fingerprint');

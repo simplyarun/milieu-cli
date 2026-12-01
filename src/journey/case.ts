@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { terminalText } from '../render/terminal-text.js';
+import { containsRoute } from './excerpt.js';
 import { normalize } from './document.js';
 import { canonicalOrigin, isCanonicalPath, isDocsPath } from './scope.js';
 
@@ -34,7 +35,7 @@ export interface GroundedCase extends CommonCase {
 export interface ApiCase extends CommonCase {
   kind: 'api_read';
   scope: { docsPathPrefixes: string[]; apiPaths: string[] };
-  expect: { apiPath: string; requiredDocsPath?: string; status: number; assertions: ApiAssertion[] };
+  expect: { apiPath: string; requiredDocsPath?: string; requiredDocsExcerpt?: string; status: number; assertions: ApiAssertion[] };
 }
 export type JourneyCase = GroundedCase | ApiCase;
 
@@ -153,7 +154,7 @@ export function parseCase(value: unknown): JourneyCase {
     return { ...common, kind: 'grounded_answer', scope: { docsPathPrefixes }, expect: disposition === 'answer' ?
       { ...passage, disposition, value: caseText(expect.value, 'answer value') } : { ...passage, disposition } };
   }
-  fields(expect, 'API expectation', ['apiPath', 'status', 'assertions'], ['requiredDocsPath']);
+  fields(expect, 'API expectation', ['apiPath', 'status', 'assertions'], ['requiredDocsPath', 'requiredDocsExcerpt']);
   const apiPaths = pathList(scope.apiPaths, false);
   if (typeof expect.apiPath !== 'string' || !apiPaths.includes(expect.apiPath)) throw new Error('expected apiPath is outside the exact API path list');
   if (typeof expect.status !== 'number' || !Number.isInteger(expect.status) || expect.status < 200 || expect.status >= 300) throw new Error('expected status must be a 2xx integer');
@@ -161,9 +162,17 @@ export function parseCase(value: unknown): JourneyCase {
   const assertions = expect.assertions.map(apiAssertion);
   const conditions = assertions.map(({id: _id, ...condition}) => JSON.stringify(condition));
   if (new Set(assertions.map(a => a.id)).size !== assertions.length || new Set(conditions).size !== assertions.length) throw new Error('duplicate API assertion or id');
+  const requiredDocsPath = Object.hasOwn(expect, 'requiredDocsPath')
+    ? docsPath(expect.requiredDocsPath, docsPathPrefixes, 'requiredDocsPath') : undefined;
+  let requiredDocsExcerpt: string | undefined;
+  if (Object.hasOwn(expect, 'requiredDocsExcerpt')) {
+    requiredDocsExcerpt = caseText(expect.requiredDocsExcerpt, 'requiredDocsExcerpt');
+    if (!requiredDocsPath || !containsRoute(normalize(requiredDocsExcerpt), expect.apiPath)) {
+      throw new Error('requiredDocsExcerpt requires requiredDocsPath and must contain the complete expected API path');
+    }
+  }
   return { ...common, kind: 'api_read', scope: { docsPathPrefixes, apiPaths },
-    expect: { apiPath: expect.apiPath, status: expect.status, assertions, ...(Object.hasOwn(expect, 'requiredDocsPath') ?
-      { requiredDocsPath: docsPath(expect.requiredDocsPath, docsPathPrefixes, 'requiredDocsPath') } : {}) } };
+    expect: { apiPath: expect.apiPath, status: expect.status, assertions, ...(requiredDocsPath && {requiredDocsPath}), ...(requiredDocsExcerpt && {requiredDocsExcerpt}) } };
 }
 
 export function selectTarget(c: JourneyCase, name: string): JourneyTarget {

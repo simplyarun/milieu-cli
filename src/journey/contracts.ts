@@ -64,6 +64,7 @@ export interface Assertion {
   expected: ExpectedValue;
   observed: ExpectedValue | { missing: true } | { type: "object" | "array" };
   evidenceIds: string[];
+  coverage?: "complete" | "clipped" | "redacted" | "unavailable" | "not-read";
 }
 export interface Assessment {
   verdict: Verdict;
@@ -81,7 +82,7 @@ export interface Control extends Assessment {
   events: EvidenceEvent[];
 }
 export interface RunReport {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   kind: "journey_run";
   runId: string;
   mode: "live" | "scripted";
@@ -93,7 +94,12 @@ export interface RunReport {
   caseFingerprint: string;
   requirements:
     | { sourcePath: string; disposition: Disposition }
-    | { apiPath: string; requiredDocsPath: string | null; assertionIds: string[] };
+    | {
+        apiPath: string;
+        requiredDocsPath: string | null;
+        requiredDocsExcerptDigest?: string;
+        assertionIds: string[];
+      };
   target: JourneyTarget & { name: string };
   runner: { version: string; policyVersion: string; budgets: typeof budgets };
   model: ModelIdentity;

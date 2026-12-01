@@ -49,7 +49,7 @@ describe("actor evidence and independent controls", () => {
   it("runs an offline demo plus repaired cases with fixture identities and locally valid report references", async () => {
     const demo = await runDemo();
     expect(demo.ok).toBe(true);
-    expect(demo.runs).toHaveLength(4);
+    expect(demo.runs).toHaveLength(5);
     for (const r of demo.runs) expect(validateRunReport(r)).toBe(r);
     for (const kind of ["grounded_answer", "api_read"] as const) {
       const repaired = await runFixture(kind, "repaired");
@@ -245,7 +245,7 @@ describe("executor boundaries", () => {
       return decisions[calls.length - 1];
     };
     const r = await run(c, model, fixtureTransport(c.kind, "broken"));
-    expect(r.runner.policyVersion).toBe("journeys-2");
+    expect(r.runner.policyVersion).toBe("journeys-3");
     expect(calls).toHaveLength(3);
     const instructions = calls[0][0];
     const example = instructions.slice(instructions.indexOf('{"action"')).split("\n")[0];

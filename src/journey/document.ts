@@ -61,7 +61,7 @@ export function readDocument(
         continue;
       }
       if ("tagName" in node) {
-        if (omitted.has(node.tagName)) continue;
+        if (omitted.has(node.tagName) || node.attrs.some((a) => a.name === "hidden")) continue;
         if (blocks.has(node.tagName)) {
           pieces.push(" ");
           stack.push(" ");
@@ -77,5 +77,5 @@ export function readDocument(
     }
     text = pieces.join("");
   }
-  return { text: normalize(redact(text)), paths: [...paths] };
+  return { original: normalize(text), text: redact(normalize(redact(text))), paths: [...paths] };
 }
