@@ -4,6 +4,13 @@ All notable changes to milieu-cli are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/). Pre-1.0, breaking changes bump the
 minor version.
 
+## 0.4.0-rc.3 (local release candidate)
+
+- Add six Journey commands for a scripted offline demo, case creation and validation, provider setup, scoped live execution, and offline comparison.
+- Track cited evidence for grounded answers and API reads. Report the independent API control alongside actor outcomes. The comparison gate identifies a matched direct control changing from pass to fail.
+- Add opt-in cancellation, public-only address checks and single-attempt product reads for Journeys. Existing scanner transport defaults and public package exports are preserved.
+- Include synthetic fixture generation and native package-install checks. Tested provider identities and platform results are recorded separately in the release qualification record.
+
 ## 0.4.0-rc.2 (local release candidate)
 
 - Schema evaluates document-local OpenAPI 3 references in paths, parameters, requests and responses. Moving an operation into a reusable Path Item preserves its Schema checks and callback evidence. Unread references leave dependent observations unmeasured.

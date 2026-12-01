@@ -1,6 +1,6 @@
 {
   "name": "milieu-cli",
-  "version": "0.4.0-rc.2",
+  "version": "0.4.0-rc.3",
   "description": "Check if AI agents can discover, understand, and use your product",
   "type": "module",
   "main": "./dist/index.js",
@@ -16,7 +16,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "docs/journey-qualification.md"
   ],
   "scripts": {
     "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",

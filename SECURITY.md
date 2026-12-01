@@ -33,7 +33,15 @@ Vulnerabilities are disclosed publicly at the earlier of:
 
 If a fix requires more time, we will negotiate a revised timeline with the reporter.
 
-## Threat Model
+## Journey cases and reports
+
+Only run live cases against approved public synthetic fixtures. Review the prompt, scopes, expectations and every target before supplying a model. Journeys allows static documentation reads and exact, unauthenticated HTTPS GET paths. Each attempt pins the connection to a validated public address. Redirects are refused. The executor checks every proposed action. Model output and product content are untrusted input.
+
+The Ollama adapter uses the local loopback service. Run Ollama in local-only mode. Selecting OpenAI sends the prompt, decisions and bounded observations to its fixed API endpoint using the configured provider key. Product requests carry no authentication. Journeys limits text, response bytes, history, request counts and time. SIGINT cancels pending work.
+
+Run reports contain selected product excerpts, paths, normalized answers and assertion values. Raw response bodies, headers, credentials and full transcripts are excluded. Share reports only after reviewing the retained fields. For a release gate, compare reports from trusted jobs with reviewed cases and controlled artifact storage. A case fingerprint identifies test conditions. It does not authenticate a report or prove who produced it.
+
+## Scanner threat model
 
 milieu-cli is a **read-only network scanner** that makes outbound HTTP requests to user-supplied URLs. It does not run a server, accept inbound connections, or store persistent data. Its primary security considerations are:
 
@@ -61,11 +69,11 @@ The following are **not** considered vulnerabilities for this project:
 - **Local privilege escalation** — milieu-cli runs with the invoking user's permissions and does not require elevated privileges
 - **Denial of service against the scanner itself** — e.g., a target returning an extremely slow response. Timeouts mitigate this, but targeted resource exhaustion of the scanning process is out of scope
 
-## Security-Relevant Design Decisions
+## Scanner security decisions
 
 - **Response parsing.** Milieu reads text, JSON, bounded YAML and HTML. Parsing HTML does not execute page scripts. Schema reference resolution stays within the inspected document.
-- **No secrets or credentials** — milieu-cli does not use API keys, tokens, or any form of authentication
-- **No persistent storage** — no databases, no caches on disk, no config files written
+- **No secrets or credentials** — scan requests use public, unauthenticated resources
+- **No persistent storage** — scan keeps its request cache in memory
 - **Runtime dependencies.** The CLI uses `chalk`, `commander` and `ora`. The HTTP client uses `undici` for fetching and connection pinning. `js-yaml` reads YAML documents, and `parse5` parses HTML link evidence.
 - **Registry discovery.** When direct OpenAPI discovery is unsuccessful, Milieu can send the scanned hostname to the public APIs.guru registry.
 - **Saved reports.** Raw scan JSON and detailed local comparisons can contain original URLs, response-derived text and internal resource names. The shareable Markdown renderer selects structured evidence and limits output size. Check any origins or resource names before posting publicly.

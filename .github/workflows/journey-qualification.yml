@@ -1,0 +1,50 @@
+name: Live Journey qualification
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        type: choice
+        required: true
+        options: [openai, ollama]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    environment: journey-qualification
+    runs-on: ${{ inputs.provider == 'ollama' && fromJSON('["self-hosted","journey-ollama"]') || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.19.0'
+      - name: Install the candidate
+        shell: bash
+        run: |
+          npm ci --engine-strict
+          npm pack
+          mkdir consumer
+          npm install --prefix consumer --engine-strict --no-audit --no-fund ./milieu-cli-*.tgz
+      - name: Prepare approved synthetic cases
+        env:
+          WORKING: ${{ vars.JOURNEY_WORKING_ORIGIN }}
+          BROKEN: ${{ vars.JOURNEY_BROKEN_ORIGIN }}
+        run: node scripts/journey-fixtures.ts fixtures "$WORKING" "$BROKEN"
+        shell: bash
+      - name: Run the four five-attempt cases
+        shell: bash
+        env:
+          PROVIDER: ${{ inputs.provider }}
+          MODEL: ${{ inputs.provider == 'ollama' && vars.JOURNEY_OLLAMA_MODEL || vars.JOURNEY_OPENAI_MODEL }}
+          OPENAI_API_KEY: ${{ inputs.provider == 'openai' && secrets.OPENAI_API_KEY || '' }}
+        run: node scripts/qualify-journeys.ts consumer/node_modules/milieu-cli/dist/cli/index.js fixtures results "$PROVIDER" "$MODEL"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: qualification-${{ inputs.provider }}
+          path: results/*.json
+          if-no-files-found: warn
+          retention-days: 7
