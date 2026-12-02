@@ -15,7 +15,7 @@ The summary shows how many bridges contributed to the grade. An illustrative res
 Use the reviewed candidate tarball in an empty directory with Node.js 22.19.0 or newer. The bundled actor and product fixtures run in memory.
 
 ```sh
-npm install --engine-strict /path/to/milieu-cli-0.4.0-rc.7.tgz
+npm install --engine-strict /path/to/milieu-cli-0.4.0-rc.8.tgz
 npx --no-install milieu journey demo
 ```
 

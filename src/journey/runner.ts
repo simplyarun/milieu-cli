@@ -377,7 +377,7 @@ export async function runJourney(c: JourneyCase, options: RunOptions): Promise<R
           }
         : { sourcePath: c.expect.sourcePath, disposition: c.expect.disposition },
     target: { ...target, name: options.target },
-    runner: { version: getVersion(), policyVersion: "journeys-5", budgets },
+    runner: { version: getVersion(), policyVersion: "journeys-6", budgets },
     model: backend.identity,
     attempts: [],
     counts: { planned: repeat, pass: 0, fail: 0, inconclusive: 0, notStarted: repeat },

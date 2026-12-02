@@ -41,7 +41,7 @@ npm run typecheck
 npm run build
 npm test
 npm pack
-node scripts/smoke-journey-package.ts milieu-cli-0.4.0-rc.7.tgz
+node scripts/smoke-journey-package.ts milieu-cli-0.4.0-rc.8.tgz
 ```
 
 The CI workflow builds the same commit on the four Ubuntu Node versions, packs one tarball, and passes that artifact to clean Linux, macOS and Windows consumers. Check its SHA-256 in each native run. The installed walkthrough runs scan help and the offline demo through both binary names, extracts and inspects single reports, initializes and validates a case, and checks the failing control gate. It resolves the packaged README guide links. A workflow definition alone cannot establish a platform result.

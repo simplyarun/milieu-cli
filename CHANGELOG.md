@@ -4,6 +4,10 @@ All notable changes to milieu-cli are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/). Pre-1.0, breaking changes bump the
 minor version.
 
+## 0.4.0-rc.8
+
+- The English name-formatting cue now distinguishes sentence-ending punctuation from dotted initials in names. Reports identify the corrected policy as `journeys-6`.
+
 ## 0.4.0-rc.7
 
 - Journey actors receive examples for reading a documented API and citing its response. For name questions, the runner can point out the distinction between a name and a descriptive category in the visible passage. Reports identify this policy as `journeys-5`.

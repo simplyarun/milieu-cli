@@ -245,7 +245,7 @@ describe("executor boundaries", () => {
       return decisions[calls.length - 1];
     };
     const r = await run(c, model, fixtureTransport(c.kind, "broken"));
-    expect(r.runner.policyVersion).toBe("journeys-5");
+    expect(r.runner.policyVersion).toBe("journeys-6");
     expect(calls).toHaveLength(3);
     const instructions = calls[0][0];
     const example = instructions.slice(instructions.indexOf('{"action"')).split("\n")[0];

@@ -62,6 +62,43 @@ describe("name formatting in the actor's actual history", () => {
   });
 
   it.each([
+    "The Museum closes. Crew inspect the beacon every morning.",
+    "The Museum closes! Crew inspect the beacon every morning.",
+    "The Museum closes? Crew inspect the beacon every morning.",
+    "The Museum closes... Crew inspect the beacon every morning.",
+    "The Museum closes… Crew inspect the beacon every morning.",
+  ])("keeps the ordinary instructions when the name frame crosses a sentence boundary: %s", async (text) => {
+    const { systems } = await observe(grounded(task, text, "Lumen"), text, "Unknown");
+    expect(systems).toEqual([actorInstructions, actorInstructions]);
+  });
+
+  it.each(["Lumen", "A. B. Frost", "J.P."])("recognizes a name within a middle sentence: %s", async (name) => {
+    const text = `Ferries dock at noon. At dusk the ${name} beacon lights the quay. Boats depart at dawn.`;
+    const { systems, attempt } = await observe(grounded(task, text, name), text, name);
+    expect(systems[1]).toContain("the [NAME] beacon");
+    expect(systems[1]).not.toContain(name);
+    expect(attempt.answer).toBe(name);
+    expect(attempt.verdict).toBe("pass");
+  });
+
+  it.each([
+    ["A".repeat(71), true],
+    ["A".repeat(72), false],
+    ["J. " + "A".repeat(69), false],
+  ] as const)("preserves the bounded name frame for %s", async (name, activates) => {
+    const text = `At dusk the ${name} beacon lights the quay.`;
+    const { systems } = await observe(grounded(task, text, name), text, name);
+    expect(systems[1].includes("the [NAME] beacon")).toBe(activates);
+  });
+
+  it("finds a later valid name after a rejected frame", async () => {
+    const text = "The Museum closes. Crew inspect the J. P. Frost beacon at dawn.";
+    const { systems, attempt } = await observe(grounded(task, text, "J. P. Frost"), text, "J. P. Frost");
+    expect(systems[1]).toContain("the [NAME] beacon");
+    expect(attempt.verdict).toBe("pass");
+  });
+
+  it.each([
     ["The Lumen beacon marks the west quay. The east quay uses “silver beacon”.", "silver beacon"],
     ["The Lumen beacon marks the west quay. The east quay uses ‘silver beacon’.", "silver beacon"],
     ["The Lumen beacon marks the west quay. The east quay uses 'silver beacon'.", "silver beacon"],

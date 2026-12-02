@@ -2,6 +2,13 @@ const nameRequest = /\b(?:answer\s+with|respond\s+with|return|give|provide|repor
 const nameDeclaration = /\b(?:official|formal|registered|full)\s+(?:[\w-]+\s+){0,2}name\b|\bname\s*(?::|=|\bis\b)|\b(?:named|called|known as)\b|["“‘«]/i;
 const singleQuotedLabel = /(?:^|[\s(:=])'[^'\n]{1,160}'(?=$|[\s.,;:!?)])/;
 
+// Ordinary name text cannot consume sentence punctuation. A dotted initial is
+// a separate token in a proper name, as in “A. B. Frost” or “J.P.”.
+const properWord = String.raw`[\p{Lu}\p{Lt}\d][\p{L}\p{M}\d’'&-]*`;
+const initials = String.raw`(?:[\p{Lu}\p{Lt}]\.)+`;
+const nameToken = `(?:${initials}|${properWord})`;
+const initialledName = new RegExp(`^${nameToken}(?: +${nameToken})*$`, "u");
+
 // Only the public question and actor-visible page text select the fixed formatting cue.
 export function requestedNameType(task: string): string | undefined {
   const request = nameRequest.exec(task);
@@ -17,8 +24,12 @@ export function nameFormatHint(type: string, visibleText: string): string {
   // An explicitly named or quoted label may contain a type word, even in lowercase.
   // Leave those pages to the actor's ordinary exact-value instruction.
   if (nameDeclaration.test(visibleText) || singleQuotedLabel.test(visibleText)) return "";
-  // Recognize a descriptive sentence frame without extracting or proposing the answer.
-  const descriptive = new RegExp("\\b[Tt]he\\s+[\\p{Lu}\\p{Lt}\\d][\\p{L}\\p{M}\\d’'&.\\s-]{0,70}\\s+" + type + "\\b", "u");
-  if (!descriptive.test(visibleText)) return "";
-  return `For the requested ${type} name, fill the NAME slot in “the [NAME] ${type}”. The surrounding article and descriptive word “${type}” belong to the sentence. Put the distinctive name alone in answer and the page citation in evidenceIds. Follow the task's instructions if the page does not establish the answer.`;
+  // Consume only the article so a rejected frame cannot hide a later valid one.
+  const frame = new RegExp(String.raw`\b[Tt]he +(?=([\p{Lu}\p{Lt}\d][\p{L}\p{M}\d’'&. -]{0,70}?) +${type}\b)`, "gu");
+  for (const [, label] of visibleText.matchAll(frame)) {
+    if (!label.includes(".") || initialledName.test(label)) {
+      return `For the requested ${type} name, fill the NAME slot in “the [NAME] ${type}”. The surrounding article and descriptive word “${type}” belong to the sentence. Put the distinctive name alone in answer and the page citation in evidenceIds. Follow the task's instructions if the page does not establish the answer.`;
+    }
+  }
+  return "";
 }
