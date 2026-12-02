@@ -1,12 +1,13 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { fork, spawnSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const cli = resolve(process.env.MILIEU_TEST_INSTALLED_CLI ?? "dist/cli/index.js");
 const archived = resolve("src/journey/__tests__/fixtures/catalog-rc4-v1.json");
-const preload = resolve("scripts/test-fixtures/journey-io.ts");
+const preload = pathToFileURL(resolve("scripts/test-fixtures/journey-io.ts")).href;
 const canary = "synthetic-journey-credential-only";
 const environment = { ...process.env };
 delete environment.OPENAI_API_KEY;
