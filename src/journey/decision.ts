@@ -51,6 +51,16 @@ export const actorInstructions = [
   "Cite the page you checked when asking for clarification or stopping. When reporting an API read, cite the API response you actually received.",
 ].join("\n");
 
+export const apiNavigationInstructions = [
+  "Use one action per turn. Replace the uppercase placeholders with values from this attempt.",
+  "To read documentation, choose a link from an observed page's links list. Copy that entry's linkId into LINK_ID.",
+  '{"action":"open_link","linkId":"LINK_ID","path":null,"disposition":null,"answer":null,"evidenceIds":[]}',
+  "When the page text documents the GET you need, copy its leading-slash endpoint path into API_PATH.",
+  '{"action":"get_api","linkId":null,"path":"API_PATH","disposition":null,"answer":null,"evidenceIds":[]}',
+  "When reporting a completed API read, give the requested answer in YOUR_ANSWER. Copy the API response observation's id into API_EVENT_ID.",
+  '{"action":"finish","linkId":null,"path":null,"disposition":"answer","answer":"YOUR_ANSWER","evidenceIds":["API_EVENT_ID"]}',
+].join("\n");
+
 const evidenceRule =
   "Use an array of at most eight evidence IDs, each a nonempty string of at most 128 characters.";
 export const decisionRepair = {

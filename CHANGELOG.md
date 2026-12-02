@@ -4,6 +4,10 @@ All notable changes to milieu-cli are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/). Pre-1.0, breaking changes bump the
 minor version.
 
+## 0.4.0-rc.7
+
+- Journey actors receive examples for reading a documented API and citing its response. For name questions, the runner can point out the distinction between a name and a descriptive category in the visible passage. Reports identify this policy as `journeys-5`.
+
 ## 0.4.0-rc.6 (release candidate)
 
 - When a model tries to read a previously linked documentation page as an API call and supplies invalid navigation evidence, the existing correction now includes the page’s advertised link ID. Runs record the updated actor policy as `journeys-4`.

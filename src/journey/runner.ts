@@ -15,7 +15,8 @@ import {
   type ProductTransport,
   type RunReport,
 } from "./contracts.js";
-import { actorInstructions, decisionRepair, parseDecision } from "./decision.js";
+import { actorInstructions, apiNavigationInstructions, decisionRepair, parseDecision } from "./decision.js";
+import { nameFormatHint, requestedNameType } from "./name-guidance.js";
 import { examineExcerpt } from "./excerpt.js";
 import { clip, normalize, readDocument } from "./document.js";
 import { isCanonicalPath, isDocsPath } from "./scope.js";
@@ -266,12 +267,19 @@ async function attempt(
   };
   let corrected = false;
   try {
+    const task = clean(c.prompt);
+    const type = c.kind === "grounded_answer" ? requestedNameType(task) : undefined;
+    const instructions = c.kind === "api_read" ? actorInstructions + "\n" + apiNavigationInstructions : actorInstructions;
     const messages: Message[] = [
-      { role: "system", content: actorInstructions },
-      { role: "user", content: clean(c.prompt) },
+      { role: "system", content: instructions },
+      { role: "user", content: task },
     ];
     let feedback: object = await io.read("page", c.startPath);
     for (let i = 0; i < budgets.modelCalls; i++) {
+      if (type && "kind" in feedback && feedback.kind === "page") {
+        const hint = "text" in feedback && typeof feedback.text === "string" ? nameFormatHint(type, feedback.text) : "";
+        messages[0] = { role: "system", content: hint ? instructions + "\n" + hint : instructions };
+      }
       messages.push({ role: "user", content: JSON.stringify(feedback) });
       if (Buffer.byteLength(JSON.stringify(messages)) > budgets.historyBytes)
         throw new JourneyFault("BUDGET_EXHAUSTED");
@@ -369,7 +377,7 @@ export async function runJourney(c: JourneyCase, options: RunOptions): Promise<R
           }
         : { sourcePath: c.expect.sourcePath, disposition: c.expect.disposition },
     target: { ...target, name: options.target },
-    runner: { version: getVersion(), policyVersion: "journeys-4", budgets },
+    runner: { version: getVersion(), policyVersion: "journeys-5", budgets },
     model: backend.identity,
     attempts: [],
     counts: { planned: repeat, pass: 0, fail: 0, inconclusive: 0, notStarted: repeat },
