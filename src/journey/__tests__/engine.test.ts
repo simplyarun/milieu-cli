@@ -245,7 +245,7 @@ describe("executor boundaries", () => {
       return decisions[calls.length - 1];
     };
     const r = await run(c, model, fixtureTransport(c.kind, "broken"));
-    expect(r.runner.policyVersion).toBe("journeys-3");
+    expect(r.runner.policyVersion).toBe("journeys-4");
     expect(calls).toHaveLength(3);
     const instructions = calls[0][0];
     const example = instructions.slice(instructions.indexOf('{"action"')).split("\n")[0];
@@ -308,6 +308,62 @@ describe("executor boundaries", () => {
       "NAVIGATION_EVIDENCE_IDS",
     ]);
     expect(r.counts.pass).toBe(1);
+  });
+  it.each([
+    ["/docs/quickstart", "a1-l2", "pass"],
+    ["/docs/overview", "a1-l1", "fail"],
+  ])("repairs get_api for the selected visible link %s", async (path, linkId, verdict) => {
+    const c = caseTemplate("api_read");
+    const fixture = fixtureTransport(c.kind, "working");
+    const product = vi.fn<ProductTransport>(async (url, signal) => {
+      if (url.pathname === "/docs/") return response('<a href="overview">Overview</a><a href="quickstart">Quickstart</a>');
+      if (url.pathname === "/docs/overview") return response("<p>Overview</p>");
+      return fixture(url, signal);
+    });
+    const model = fixtureBackend();
+    const turns: string[] = [];
+    const decisions = [{ ...api(path), evidenceIds: ["a1-e1"] }, open(linkId), api(), finish(["a1-e4"])];
+    model.decide = async (messages) => {
+      turns.push(messages.at(-1)!.content);
+      return decisions[turns.length - 1];
+    };
+    const r = await run(c, model, product);
+    const correction = JSON.parse(turns[1]);
+    expect(correction.instruction).toContain(`use open_link with linkId "${linkId}", path null, and evidenceIds []`);
+    expect(correction.instruction).toContain("Use get_api for an endpoint documented by the product.");
+    expect(correction.instruction.match(/a1-l\d+/g)).toEqual([linkId]);
+    expect(correction.instruction).not.toMatch(/\/docs\/|\/v1\/|items-array|first-sku/);
+    expect(turns).toHaveLength(4);
+    expect(product.mock.calls.map(([url]) => url.pathname)).toEqual(["/docs/", path, "/v1/items", "/v1/items"]);
+    expect(r.attempts[0].verdict).toBe(verdict);
+    expect(r.control?.verdict).toBe("pass");
+  });
+  it.each([
+    ["unseen required document", { ...api("/docs/quickstart"), evidenceIds: ["a1-e1"] }],
+    ["similar path", { ...api("/docs/overview/"), evidenceIds: ["a1-e1"] }],
+    ["open_link action", { ...open(), path: "/docs/overview", evidenceIds: ["a1-e1"] }],
+    ["different validation error", { ...api("/docs/overview"), answer: "unexpected" }],
+  ])("keeps the original correction for %s", async (_description, rejected) => {
+    const c = caseTemplate("api_read");
+    const fixture = fixtureTransport(c.kind, "working");
+    const model = backend(rejected, finish([]));
+    const decide = vi.spyOn(model, "decide");
+    await run(c, model, (url, signal) =>
+      url.pathname === "/docs/" ? Promise.resolve(response('<a href="overview">Overview</a>')) : fixture(url, signal));
+    const feedback = JSON.parse(decide.mock.calls[1][0].at(-1)!.content);
+    expect(feedback.kind).toBe("decision_correction");
+    expect(feedback.instruction).not.toMatch(/a1-l|\/docs\/|documentation link already shown/);
+  });
+  it("ends the attempt when a matching navigation error follows a prior correction", async () => {
+    const c = caseTemplate("api_read");
+    const model = backend(null, { ...api("/docs/quickstart"), evidenceIds: ["a1-e1"] });
+    const decide = vi.spyOn(model, "decide");
+    const product = vi.fn(fixtureTransport(c.kind, "working"));
+    const r = await run(c, model, product);
+    expect(decide).toHaveBeenCalledTimes(2);
+    expect(product.mock.calls.map(([url]) => url.pathname)).toEqual(["/docs/", "/v1/items"]);
+    expect(r.attempts[0]).toMatchObject({ verdict: "inconclusive", code: "INVALID_DECISION" });
+    expect(r.attempts[0].events.at(-1)?.preview).toBe("NAVIGATION_EVIDENCE_IDS");
   });
   it.each([
     [finish(["a1-e2"], "Pro plan"), "VALUE_MISMATCH"],

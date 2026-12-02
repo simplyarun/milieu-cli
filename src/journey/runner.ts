@@ -89,6 +89,23 @@ function visibleJson(value: unknown, limit: number): { json?: unknown; clipped: 
 }
 const jsonMedia = (media: string) => /^application\/(?:json|[a-z0-9!#$&^_.+-]+\+json)$/.test(media);
 
+function documentationLinkHint(rejected: unknown, links: ReadonlyMap<string, string>): string {
+  if (
+    !rejected || typeof rejected !== "object" ||
+    !("action" in rejected) || rejected.action !== "get_api" || !("path" in rejected)
+  ) return "";
+  for (const [linkId, path] of links) {
+    if (path === rejected.path) {
+      return (
+        " Your get_api path matches a documentation link already shown on the page. " +
+        `To read that selected page, use open_link with linkId "${linkId}", path null, and evidenceIds []. ` +
+        "Use get_api for an endpoint documented by the product."
+      );
+    }
+  }
+  return "";
+}
+
 class Execution {
   readonly events: EvidenceEvent[] = [];
   readonly observations: Observation[] = [];
@@ -278,7 +295,8 @@ async function attempt(
           instruction:
             "The previous decision was invalid. " +
             decisionRepair[d] +
-            " Submit one corrected decision using the observations already provided.",
+            " Submit one corrected decision using the observations already provided." +
+            (d === "NAVIGATION_EVIDENCE_IDS" ? documentationLinkHint(raw, io.links) : ""),
         };
         continue;
       }
@@ -351,7 +369,7 @@ export async function runJourney(c: JourneyCase, options: RunOptions): Promise<R
           }
         : { sourcePath: c.expect.sourcePath, disposition: c.expect.disposition },
     target: { ...target, name: options.target },
-    runner: { version: getVersion(), policyVersion: "journeys-3", budgets },
+    runner: { version: getVersion(), policyVersion: "journeys-4", budgets },
     model: backend.identity,
     attempts: [],
     counts: { planned: repeat, pass: 0, fail: 0, inconclusive: 0, notStarted: repeat },

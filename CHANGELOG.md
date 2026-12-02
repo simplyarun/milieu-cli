@@ -4,6 +4,10 @@ All notable changes to milieu-cli are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/). Pre-1.0, breaking changes bump the
 minor version.
 
+## 0.4.0-rc.6 (release candidate)
+
+- When a model tries to read a previously linked documentation page as an API call and supplies invalid navigation evidence, the existing correction now includes the page’s advertised link ID. Runs record the updated actor policy as `journeys-4`.
+
 ## 0.4.0-rc.5 (release candidate)
 
 - API cases can require a visible quickstart instruction before the actor's cited API request. The new `api.docs_excerpt` assertion links the page and API evidence in a v2 run report. The direct API control continues to check the payload independently.
