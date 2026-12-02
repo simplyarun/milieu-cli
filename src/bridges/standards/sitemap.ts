@@ -1,6 +1,8 @@
+import { parseReference } from "../../utils/url.js";
 import { gunzipSync } from "node:zlib";
-import type { Check } from "../../core/types.js";
-import { httpGet, httpGetBytes } from "../../utils/http-client.js";
+import { unmeasured } from "./probe-evidence.js";
+import type { Check, HttpErrorKind } from "../../core/types.js";
+import { httpGetBytes } from "../../utils/http-client.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -52,26 +54,62 @@ const API_URL_PATTERNS = [
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Extract URLs from XML sitemap content via regex */
-function extractLocs(xml: string, limit: number): string[] {
-  const urls: string[] = [];
-  const regex = /<loc>([^<]*)<\/loc>/gi;
-  let match;
-  while ((match = regex.exec(xml)) !== null && urls.length < limit) {
-    const url = match[1].trim().replace(/&amp;/g, "&");
-    if (url) urls.push(url);
-  }
-  return urls;
+const XML_ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+
+function decodeXml(text: string): string {
+  return text.replace(/&(amp|lt|gt|quot|apos|#\d{1,7}|#x[\da-f]{1,6});/gi, (original, entity: string) => {
+    if (!entity.startsWith("#")) return XML_ENTITIES[entity] ?? original;
+    const hex = entity[1].toLowerCase() === "x";
+    const n = Number.parseInt(entity.slice(hex ? 2 : 1), hex ? 16 : 10);
+    return n > 0 && n <= 0x10ffff && (n < 0xd800 || n > 0xdfff) ? String.fromCodePoint(n) : original;
+  });
 }
 
-function sitemapRoot(xml: string): string | undefined {
+function* locations(xml: string, prefix?: string): Generator<string> {
+  // Tokenize bounded XML without resolving external entities or declarations.
+  // Only <loc> and the root element's own prefix count: extension locs (image:loc, video:player_loc) are not pages.
+  const names = new Set(prefix ? ["loc", `${prefix}:loc`] : ["loc"]);
+  let offset = 0;
+  let parts: string[] | undefined;
+  while (offset < xml.length) {
+    const start = xml.indexOf("<", offset);
+    if (start === -1) break;
+    if (parts) parts.push(decodeXml(xml.slice(offset, start)));
+    if (xml.startsWith("<!--", start) || xml.startsWith("<![CDATA[", start)) {
+      const comment = xml.startsWith("<!--", start);
+      const content = start + (comment ? 4 : 9);
+      const end = xml.indexOf(comment ? "-->" : "]]>", content);
+      if (end === -1) break;
+      if (!comment) parts?.push(xml.slice(content, end));
+      offset = end + 3;
+      continue;
+    }
+    const end = xml.indexOf(">", start + 1);
+    if (end === -1) break;
+    const tag = xml.slice(start + 1, end);
+    const name = tag.trimEnd().toLowerCase();
+    if (names.has(name)) parts = [];
+    else {
+      if (parts && name[0] === "/" && names.has(name.slice(1))) {
+        const url = parts.join("").trim();
+        if (url) yield url;
+      }
+      parts = undefined;
+    }
+    offset = end + 1;
+  }
+
+}
+
+function sitemapRoot(xml: string): { root: string; prefix?: string } | undefined {
   // Skip XML declarations, stylesheet processing instructions and comments.
   const preamble = /\s+|<\?[\s\S]*?\?>|<!--[\s\S]*?-->/y;
   let offset = 0;
   while (preamble.test(xml)) offset = preamble.lastIndex;
-  const root = /<(urlset|sitemapindex)(?=[\s/>])/iy;
+  const root = /<(?:([\w.-]+):)?(urlset|sitemapindex)(?=[\s/>])/iy;
   root.lastIndex = offset;
-  return root.exec(xml)?.[1].toLowerCase();
+  const match = root.exec(xml);
+  return match ? { root: match[2].toLowerCase(), prefix: match[1]?.toLowerCase() } : undefined;
 }
 
 /** Filter URLs matching API-relevant patterns */
@@ -81,78 +119,25 @@ function filterApiRelevantUrls(urls: string[]): string[] {
   );
 }
 
-/** Filter URLs to same origin only */
-function filterSameOrigin(urls: string[], baseUrl: string): string[] {
-  let origin: string;
-  try {
-    origin = new URL(baseUrl).origin;
-  } catch {
-    return [];
+async function fetchSitemapBody(url: string, timeout?: number): Promise<
+  { ok: true; body: string } | { ok: false; kind?: HttpErrorKind; incomplete?: boolean }
+> {
+  const response = await httpGetBytes(url, { timeout, maxBodyBytes: MAX_BODY_BYTES,
+    headers: { Accept: "application/xml, text/xml, application/gzip, */*", "Accept-Encoding": "identity" } });
+  if (!response.ok) return { ok: false, kind: response.error.kind, incomplete: unmeasured(response) };
+  if (response.status === 206 || response.bodyIncomplete || response.headers["content-range"] !== undefined) {
+    return { ok: false, incomplete: true };
   }
-
-  return urls.filter((url) => {
-    try {
-      return new URL(url).origin === origin;
-    } catch {
-      return false;
+  try {
+    if (response.body[0] === 0x1f && response.body[1] === 0x8b) {
+      return { ok: true, body: gunzipSync(response.body, { maxOutputLength: MAX_DECOMPRESSED_BYTES }).toString("utf8") };
     }
-  });
-}
-
-/** Check if a URL points to a gzipped sitemap */
-function isGzUrl(url: string): boolean {
-  try {
-    return new URL(url).pathname.endsWith(".gz");
+    return { ok: true, body: new TextDecoder().decode(response.body) };
   } catch {
-    return false;
+    return { ok: false, incomplete: true };
   }
 }
 
-/**
- * Fetch a sitemap body, handling .gz decompression transparently.
- *
- * For .gz URLs: fetches raw bytes and decompresses with zlib.
- * For normal URLs: delegates to httpGet as before.
- */
-async function fetchSitemapBody(
-  url: string,
-  timeout?: number,
-): Promise<{ ok: true; body: string } | { ok: false; budgetExhausted?: boolean }> {
-  if (!isGzUrl(url)) {
-    const response = await httpGet(url, {
-      timeout,
-      maxBodyBytes: MAX_BODY_BYTES,
-      headers: { Accept: "application/xml, text/xml, */*" },
-    });
-    if (!response.ok) return { ok: false, budgetExhausted: response.error.kind === "request_budget_exhausted" };
-    return { ok: true, body: response.body };
-  }
-
-  // Binary responses use the same SSRF, redirect, timeout, and budget controls.
-  try {
-    const response = await httpGetBytes(url, {
-      timeout,
-      maxBodyBytes: MAX_BODY_BYTES,
-      headers: { Accept: "application/xml, application/gzip, */*", "Accept-Encoding": "identity" },
-    });
-    if (!response.ok) return { ok: false, budgetExhausted: response.error.kind === "request_budget_exhausted" };
-
-    // maxOutputLength makes zlib throw before allocating a decompression
-    // bomb (a 1 MiB gzip body can otherwise expand ~1000x in memory).
-    // Fetch already decodes HTTP Content-Encoding. A server may serve either a
-    // gzip file or XML with that content encoding at the same .gz URL.
-    if (response.headers["content-encoding"]?.toLowerCase().includes("gzip") &&
-        !(response.body[0] === 0x1f && response.body[1] === 0x8b)) {
-      return { ok: true, body: new TextDecoder().decode(response.body) };
-    }
-    const decompressed = gunzipSync(response.body, { maxOutputLength: MAX_DECOMPRESSED_BYTES });
-    return { ok: true, body: decompressed.toString("utf-8") };
-  } catch {
-    return { ok: false };
-  }
-}
-
-// ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
@@ -181,16 +166,12 @@ export async function checkSitemap(
     probeUrls.add(new URL(path, baseUrl).href);
   }
   const origin = new URL(baseUrl).origin;
-  for (const url of robotsSitemapUrls) {
-    try {
-      const parsed = new URL(url);
-      if (parsed.origin === origin) {
-        probeUrls.add(parsed.href);
-        if (probeUrls.size >= SITEMAP_PATHS.length + MAX_ROBOTS_SITEMAPS) break;
-      }
-    } catch {
-      // Skip invalid URLs
-    }
+  let ignoredOrigins = 0;
+  for (const raw of robotsSitemapUrls) {
+    const url = parseReference(raw, baseUrl);
+    if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password) continue;
+    if (url.origin !== origin) { ignoredOrigins++; continue; }
+    if (probeUrls.size < SITEMAP_PATHS.length + MAX_ROBOTS_SITEMAPS) probeUrls.add(url.href);
   }
 
   // Probe all sitemap URLs in parallel
@@ -199,108 +180,72 @@ export async function checkSitemap(
     probeUrlArray.map((url) => fetchSitemapBody(url, timeout)),
   );
 
-  let allUrls: string[] = [];
+  const urls = new Set<string>();
   const sitemapPaths: string[] = [];
-  let isIndex = false;
-  let childTotal = 0;
+  const children = new Set<string>();
+  let truncatedUrls = false;
+  let oversized = false;
+  let incomplete = false;
   let childFailed = 0;
-  let hitUrlLimit = false;
-  let budgetExhausted = false;
+  let childIndexes = 0;
+  let hasIndex = false;
 
-  for (let i = 0; i < responses.length; i++) {
-    const response = responses[i];
-    if (!response.ok) { budgetExhausted ||= response.budgetExhausted === true; continue; }
-
-    const root = sitemapRoot(response.body);
-    if (!root) continue;
-
-    const probePath = new URL(probeUrlArray[i]).pathname;
-    sitemapPaths.push(probePath);
-
-    if (root === "sitemapindex") {
-      isIndex = true;
-      // Sitemap index — follow child sitemaps
-      const childUrls = filterSameOrigin(
-        extractLocs(response.body, MAX_CHILD_SITEMAPS),
-        baseUrl,
-      );
-
-      childTotal += childUrls.length;
-
-      if (childUrls.length > 0) {
-        const childResponses = await Promise.all(
-          childUrls.map((url) => fetchSitemapBody(url, timeout)),
-        );
-
-        for (const childResponse of childResponses) {
-          if (!childResponse.ok) {
-            budgetExhausted ||= childResponse.budgetExhausted === true;
-            childFailed++;
-            continue;
-          }
-          if (sitemapRoot(childResponse.body) !== "urlset") {
-            childFailed++;
-            continue;
-          }
-          const childLocs = extractLocs(
-            childResponse.body,
-            MAX_URLS_PER_SITEMAP,
-          );
-          if (childLocs.length >= MAX_URLS_PER_SITEMAP) hitUrlLimit = true;
-          allUrls.push(...childLocs);
-        }
+  function readUrls(body: string, prefix: string | undefined, index: boolean) {
+    let count = 0;
+    for (const raw of locations(body, prefix)) {
+      const url = parseReference(raw);
+      if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password) continue;
+      if (url.origin !== origin) { ignoredOrigins++; continue; }
+      if (index) children.add(url.href);
+      else {
+        if (++count > MAX_URLS_PER_SITEMAP) { truncatedUrls = true; break; }
+        urls.add(url.href);
       }
-    } else {
-      // Regular sitemap
-      const locs = extractLocs(response.body, MAX_URLS_PER_SITEMAP);
-      if (locs.length >= MAX_URLS_PER_SITEMAP) hitUrlLimit = true;
-      allUrls.push(...locs);
     }
   }
 
-  // Deduplicate and filter to same-origin
-  allUrls = [...new Set(filterSameOrigin(allUrls, baseUrl))];
+  for (const [i, response] of responses.entries()) {
+    if (!response.ok) {
+      oversized ||= response.kind === "body_too_large";
+      incomplete ||= response.incomplete === true;
+      continue;
+    }
+    const sitemap = sitemapRoot(response.body);
+    if (!sitemap) continue;
+    sitemapPaths.push(new URL(probeUrlArray[i]).pathname);
+    hasIndex ||= sitemap.root === "sitemapindex";
+    readUrls(response.body, sitemap.prefix, sitemap.root === "sitemapindex");
+  }
+  const preferred = [...children].filter(url => /api|docs|reference|developer/i.test(new URL(url).pathname));
+  const selected = [...new Set([...preferred, ...children])].slice(0, MAX_CHILD_SITEMAPS);
+  const childResponses = await Promise.all(selected.map(url => fetchSitemapBody(url, timeout)));
+  for (const child of childResponses) {
+    if (!child.ok) { childFailed++; continue; }
+    const sitemap = sitemapRoot(child.body);
+    if (sitemap?.root === "urlset") readUrls(child.body, sitemap.prefix, false);
+    else if (sitemap?.root === "sitemapindex") childIndexes++;
+    else childFailed++;
+  }
 
+  const allUrls = [...urls];
   const apiRelevantUrls = filterApiRelevantUrls(allUrls);
-
-  if (sitemapPaths.length === 0) {
-    return {
-      check: { id, label, status: budgetExhausted ? "error" : "fail", detail: budgetExhausted ? "Sitemap probe skipped: scan request budget exhausted" : "No XML sitemap found" },
-      urls: [],
-      apiRelevantUrls: [],
-    };
+  const truncated = truncatedUrls || children.size > selected.length || childIndexes > 0 || childFailed > 0;
+  const data = { totalUrls: allUrls.length, apiRelevantUrls, sitemapPaths, childSitemapsTotal: children.size,
+    childSitemapsFetched: selected.length, childSitemapsFailed: childFailed, nestedIndexesSkipped: childIndexes,
+    ignoredCrossOrigin: ignoredOrigins, truncated, oversized };
+  let check: Check;
+  if (!sitemapPaths.length) {
+    check = { id, label, status: incomplete ? "error" : "fail", data: { ...data, measured: !incomplete },
+      detail: oversized ? "A sitemap candidate exceeded the size limit and could not be inspected"
+        : incomplete ? "Sitemap discovery incomplete" : "No XML sitemap found" };
+  } else if (!allUrls.length) {
+    const detail = childFailed ? `Sitemap index found with ${childFailed} child sitemap(s) that failed to fetch`
+      : hasIndex && !children.size ? "Sitemap index references no child sitemaps on this origin"
+      : "Sitemap found but contains no inspected page URLs";
+    check = { id, label, status: "partial", detail, data };
+  } else {
+    const note = apiRelevantUrls.length ? `, ${apiRelevantUrls.length} API-relevant` : "";
+    check = { id, label, status: "pass", detail: `Sitemap found with ${allUrls.length}${truncated ? "+" : ""} URLs${note}`, data };
   }
-
-  if (allUrls.length === 0) {
-    let detail: string;
-    if (isIndex && childTotal > 0 && childFailed > 0) {
-      detail = `Sitemap index found at ${sitemapPaths.join(", ")} with ${childTotal} child sitemap(s), but ${childFailed === childTotal ? "all" : `${childFailed}/${childTotal}`} failed to fetch`;
-    } else if (isIndex && childTotal === 0) {
-      detail = `Sitemap index found at ${sitemapPaths.join(", ")} but references no child sitemaps`;
-    } else {
-      detail = `Sitemap found at ${sitemapPaths.join(", ")} but contains no URLs`;
-    }
-    return {
-      check: { id, label, status: "partial", detail },
-      urls: [],
-      apiRelevantUrls: [],
-    };
-  }
-
-  const apiNote =
-    apiRelevantUrls.length > 0
-      ? `, ${apiRelevantUrls.length} API-relevant`
-      : "";
-
-  return {
-    check: {
-      id,
-      label,
-      status: "pass",
-      detail: `Sitemap found with ${allUrls.length}${hitUrlLimit ? "+" : ""} URLs${apiNote}`,
-      data: { totalUrls: allUrls.length, apiRelevantUrls, sitemapPaths },
-    },
-    urls: allUrls,
-    apiRelevantUrls,
-  };
+  return { check, urls: allUrls, apiRelevantUrls };
 }

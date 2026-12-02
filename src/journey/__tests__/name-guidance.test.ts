@@ -91,6 +91,12 @@ describe("name formatting in the actor's actual history", () => {
     expect(systems[1].includes("the [NAME] beacon")).toBe(activates);
   });
 
+  it("retains the name cue when an unrelated code example uses quotes", async () => {
+    const text = 'The Lumen beacon marks the quay. Set mode to "quiet".';
+    const { systems } = await observe(grounded(task, text, "Lumen"), text, "Lumen");
+    expect(systems[1]).toContain("the [NAME] beacon");
+  });
+
   it("finds a later valid name after a rejected frame", async () => {
     const text = "The Museum closes. Crew inspect the J. P. Frost beacon at dawn.";
     const { systems, attempt } = await observe(grounded(task, text, "J. P. Frost"), text, "J. P. Frost");

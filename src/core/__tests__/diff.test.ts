@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compareReports } from "../diff.js";
+import { parseScanReport } from "../validate-report.js";
 import type { BridgeResult, Check, ScanResult } from "../types.js";
 
 const site = "https://api.example.com";
@@ -47,6 +48,24 @@ function routeReport(routes: Array<[string, string]>, complete = true, scannedOr
 }
 
 describe("offline scan report comparison", () => {
+  it("reads reordered aborted 0.3.2 reports without changing the saved scores", () => {
+    const archived = report();
+    archived.bridges[0].abort = true;
+    for (const bridge of archived.bridges.slice(1)) {
+      Object.assign(bridge, { status: "not_evaluated", durationMs: 0,
+        score: bridge.id === 3 ? null : 0, scoreLabel: bridge.id === 3 ? null : "fail" });
+    }
+    archived.bridges.reverse();
+    const parsed = parseScanReport(archived);
+    expect(parsed.bridges.map(bridge => bridge.id)).toEqual([1, 2, 3, 4, 5]);
+    expect(parsed.bridges.slice(1).every(bridge => bridge.score === null && bridge.scoreLabel === null)).toBe(true);
+    expect(archived.bridges[0].score).toBe(0);
+    expect(compareReports(archived, parsed).findings).toEqual([]);
+    expect(() => parseScanReport({ ...archived, version: "0.4.0" })).toThrow(/bridge/);
+    archived.bridges[0].checks.push(check("unexpected", "pass"));
+    expect(() => parseScanReport(archived)).toThrow(/bridge/);
+  });
+
   it("attributes rate-limit changes only to the same measured operation and HTTP status", () => {
     const url = site + "/v1/items";
     function rate(status: Check["status"], patch: Check["data"] = {}) {
@@ -182,6 +201,45 @@ describe("offline scan report comparison", () => {
     expect(compareReports(old, renamed).findings.map(f => f.kind)).toEqual(["inconclusive"]);
   });
 
+  it("keeps registry availability changes inconclusive and reports the setting separately", () => {
+    const a = report([2, check("openapi_spec", "partial", { registry: "apis.guru", registryState: "listed" })]);
+    const b = report([2, check("openapi_spec", "fail", { measured: true, registryState: "disabled" })]);
+    const context = { timeoutMs: 500, maxConcurrency: 1, maxRequests: 20, started: 10, denied: 0 };
+    a.requestContext = { ...context, registryLookup: true };
+    b.requestContext = { ...context, registryLookup: false };
+    const diff = compareReports(a, b);
+    expect(diff.findings).toMatchObject([{ kind: "inconclusive" }]);
+    expect(diff.settingsChanges).toEqual([{ setting: "registryLookup", before: true, after: false }]);
+  });
+
+  it("validates public comparison inputs and reads reordered bridge arrays", () => {
+    const a = report();
+    const b = structuredClone(a);
+    b.bridges.reverse();
+    expect(compareReports(a, b).findings).toEqual([]);
+    b.bridges.pop();
+    expect(() => compareReports(a, b)).toThrow(/five-bridge/);
+  });
+
+  it("accepts reports with or without coverage and validates coverage against the checks", () => {
+    const old = report([1, check("https", "pass")], [1, check("http_status", "error")],
+      [1, check("crawler_policy_gptbot", "error", { policy: "skip" })]);
+    const current = structuredClone(old);
+    current.bridges.forEach(b => { b.measurement = { measured: 0, eligible: 0 }; });
+    current.bridges[0].measurement = { measured: 1, eligible: 2 };
+    expect(compareReports(old, current).findings).toEqual([]);
+    expect(compareReports(current, old).findings).toEqual([]);
+    for (const coverage of [{ measured: 2, eligible: 2 }, { measured: 1, eligible: 3 }, { measured: -1, eligible: 2 },
+      { measured: 1.5, eligible: 2 }, { measured: 1, eligible: 2, extra: 1 }, { measured: "1", eligible: 2 }, null]) {
+      const bad = structuredClone(current);
+      (bad.bridges[0] as { measurement: unknown }).measurement = coverage;
+      expect(() => compareReports(old, bad)).toThrow("invalid measurement in Reachability");
+    }
+    const skipped = structuredClone(current);
+    skipped.bridges[4] = { ...skipped.bridges[4], status: "not_evaluated", score: null, scoreLabel: null };
+    expect(() => compareReports(old, skipped)).toThrow("invalid measurement in Context");
+  });
+
   it("requires evidence of a negative response before calling a soft probe failure a regression", () => {
     const a = report([1, check("http_status", "pass")], [2, check("llms_txt", "pass")]);
     const b = report([1, { ...check("http_status", "fail"), detail: "Request timed out" }],
@@ -199,7 +257,7 @@ describe("offline scan report comparison", () => {
       [3, check("api_presence", "pass")], [5, check("context_agents_json", "pass")]);
     const b = report([1, check("https_available", "error")], [5, check("context_agents_json", "fail")]);
     b.incomplete = true;
-    b.bridges[1].status = "not_evaluated";
+    Object.assign(b.bridges[1], { status: "not_evaluated", score: null, scoreLabel: null });
     const diff = compareReports(a, b);
     expect(diff.headIncomplete).toBe(true);
     expect(diff.findings.map(f => [f.bridgeId, f.checkId, f.kind])).toEqual([

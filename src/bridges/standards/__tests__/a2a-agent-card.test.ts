@@ -13,7 +13,7 @@ function make404(): HttpResponse {
 }
 
 describe("checkA2aAgentCard", () => {
-  beforeEach(() => mockHttpGet.mockReset());
+  beforeEach(() => { mockHttpGet.mockReset(); });
   it("returns pass with valid JSON", async () => {
     mockHttpGet.mockResolvedValue(makeSuccess(JSON.stringify({name: 'Agent', supportedInterfaces: [{url: 'https://example.com/a2a'}]})));
     const result = await checkA2aAgentCard("https://example.com");
@@ -49,4 +49,9 @@ describe("checkA2aAgentCard under request-budget exhaustion", () => {
     const check = await checkA2aAgentCard("https://example.com");
     expect(check.status).toBe("error");
   });
+});
+
+it("preserves a transient canonical read when the legacy path is absent", async () => {
+  mockHttpGet.mockResolvedValueOnce({ ok: false, error: { kind: "timeout", url: "https://example.com/.well-known/agent-card.json", message: "Timed out" } }).mockResolvedValue(make404());
+  expect(await checkA2aAgentCard("https://example.com")).toMatchObject({ status: "error", data: { statusCode: null } });
 });

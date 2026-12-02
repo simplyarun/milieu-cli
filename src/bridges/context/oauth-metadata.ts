@@ -1,3 +1,5 @@
+import { parseReference } from "../../utils/url.js";
+import { mediaType } from "../../utils/http-types.js";
 import { httpGet } from "../../utils/http-client.js";
 
 type Verification = "verified" | "external" | "invalid_binding" | "unavailable";
@@ -34,7 +36,7 @@ function bearerMetadata(header: string): string | undefined {
   let result: string | undefined;
   for (const item of parts) {
     let parameter = item;
-    const scheme = /^([\w!#$%&'*+.^`|~-]+)(?:[ \t]+(?![ \t]*=)(.*)|$)/.exec(item);
+    const scheme = /^([\w!#$%&'*+.^`|~-]+)(?:[ \t]+([^= \t].*)|$)/.exec(item);
     if (scheme) {
       bearer = scheme[1].toLowerCase() === "bearer";
       parameter = scheme[2] ?? "";
@@ -51,18 +53,19 @@ function bearerMetadata(header: string): string | undefined {
 
 function httpsUrl(value: unknown): URL | undefined {
   if (typeof value !== "string" || value.length > 8192 || !/^https:\/\//i.test(value) || /[\s\\]/u.test(value)) return;
-  const url = URL.parse(value);
+  const url = parseReference(value);
   if (url?.protocol === "https:" && !url.username && !url.password && !value.includes("#")) return url;
 }
 
 // Store only the public location, even when the advertised metadata URL had a query.
 function display(url: URL): string { return url.origin + url.pathname; }
 
-async function document(url: URL, timeout: number): Promise<Record<string, unknown> | undefined> {
+async function document(url: URL, timeout: number): Promise<Record<string, unknown> | undefined | null> {
   const response = await httpGet(url.href, { timeout, retry: false, maxRedirects: 0,
     maxBodyBytes: 64 * 1024, headers: { Accept: "application/json" } });
+  if (!response.ok && response.error.kind === "http_error" && [404, 410].includes(response.error.statusCode ?? 0)) return null;
   if (!response.ok || response.url !== url.href || response.status !== 200 || response.bodyIncomplete ||
-      response.headers["content-range"] !== undefined || response.redirects.length || response.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") return;
+      response.headers["content-range"] !== undefined || response.redirects.length || mediaType(response.headers) !== "application/json") return;
   try {
     const data: unknown = JSON.parse(response.body);
     if (data && typeof data === "object" && !Array.isArray(data)) return data as Record<string, unknown>;
@@ -92,7 +95,9 @@ export async function observeOAuth(header: string, resource: string, timeout: nu
   observation.issuer = entry.value;
   if (entry.url.origin !== origin) return { ...observation, verification: "external" };
   const path = entry.url.pathname.replace(/\/$/, "");
-  const server = await document(new URL("/.well-known/oauth-authorization-server" + path, origin), timeout);
+  let server = await document(new URL("/.well-known/oauth-authorization-server" + path, origin), timeout);
+  if (server === null) server = await document(new URL(path + "/.well-known/openid-configuration", origin), timeout);
+  if (server === null && path) server = await document(new URL("/.well-known/openid-configuration" + path, origin), timeout);
   if (!server) return observation;
   if (server.issuer !== entry.value) return { ...observation, verification: "invalid_binding" };
   observation.verification = "verified";
@@ -107,21 +112,4 @@ export async function observeOAuth(header: string, resource: string, timeout: nu
     if (device.search) observation.deviceAuthorizationHasQuery = true;
   }
   return observation;
-}
-
-export function oauthObservationLines(check: { id: string; data?: Record<string, unknown> }): string[] {
-  if (check.id !== "context_auth_legibility" || !check.data?.oauth) return [];
-  const observation = check.data.oauth as OAuthObservation;
-  const status: Record<Verification, string> = {
-    verified: "Matched protected resource and issuer metadata.",
-    external: "External metadata link. Verification is pending on that origin.",
-    invalid_binding: "Verify that the metadata resource and issuer exactly identify the advertised locations.",
-    unavailable: "Repeat the scan after the metadata document is available as complete HTTP 200 JSON.",
-  };
-  const location = (path: string, hasQuery?: true) => path + (hasQuery ? " (query omitted)" : "");
-  const rows = ["Advertised resource metadata: " + location(observation.resourceMetadata, observation.resourceMetadataHasQuery), status[observation.verification]];
-  if (observation.issuer) rows.push("Advertised issuer: " + observation.issuer);
-  if (observation.registrationEndpoint) rows.push("Advertised registration endpoint: " + location(observation.registrationEndpoint, observation.registrationHasQuery));
-  if (observation.deviceAuthorizationEndpoint) rows.push("Advertised device authorization endpoint: " + location(observation.deviceAuthorizationEndpoint, observation.deviceAuthorizationHasQuery));
-  return rows;
 }

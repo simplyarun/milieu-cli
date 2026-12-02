@@ -1,6 +1,6 @@
 import type { Check } from "../../core/types.js";
 import type { ParsedOpenApiSpec } from "../schema/oas-types.js";
-import { collectOperations, hasUnreadPathItems } from "../schema/oas-types.js";
+import { collectOperations, unreadPathItemCount } from "../schema/oas-types.js";
 
 export function checkAuthClarity(spec: ParsedOpenApiSpec | undefined): Check {
   const id = "context_auth_clarity";
@@ -19,9 +19,10 @@ export function checkAuthClarity(spec: ParsedOpenApiSpec | undefined): Check {
     requirement => requirement && typeof requirement === "object" && Object.keys(requirement).some(name => Object.hasOwn(schemes, name)),
   );
   const ops = collectOperations(spec);
-  const unreadPaths = hasUnreadPathItems(spec);
-  const securityApplied = ops.some(([, , op]) => namesScheme(op.security === undefined ? spec.security : op.security)) ||
-    (!ops.length && !unreadPaths && namesScheme(spec.security));
+  const unreadPaths = unreadPathItemCount(spec);
+  const globallyApplied = namesScheme(spec.security);
+  const securityApplied = ops.some(([, , op]) => op.security === undefined ? globallyApplied : namesScheme(op.security)) ||
+    (!ops.length && !unreadPaths && globallyApplied);
   if (!securityApplied && unreadPaths) {
     return { id, label, status: "error", detail: "An unreadable OpenAPI Path Item prevents checking where security schemes are applied",
       data: { schemesCount, withDescription, securityApplied: null } };

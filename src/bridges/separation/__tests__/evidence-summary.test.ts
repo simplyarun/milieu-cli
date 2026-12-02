@@ -17,7 +17,7 @@ it("identifies the source of API evidence and the evidence behind each surface",
 });
 
 it("separates incidental docs fetches from published links", () => {
-  expect(summarizeSeparation([pass("developer_docs", { linkedUrls: [], fetchedUrls: ["https://example.com/product/docs"] })])).toBe("Docs path fetched");
+  expect(summarizeSeparation([pass("developer_docs", { linkedUrls: [], verifiedUrls: [], fetchedUrls: ["https://example.com/product/docs"] })])).toBe("No integration evidence found in the checked sources");
   expect(summarizeSeparation([pass("developer_docs", { linkedUrls: ["https://docs.example.com"], fetchedUrls: [] })])).toBe("Developer docs linked");
   expect(summarizeSeparation([{ id: "developer_docs", label: "Docs", status: "error" }])).toBe("Docs discovery incomplete");
 });

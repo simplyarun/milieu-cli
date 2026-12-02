@@ -1,3 +1,4 @@
+import { authDenied, isRecord, missingControl, unmeasured } from "./probe-evidence.js";
 import type { Check } from "../../core/types.js";
 import { httpGet } from "../../utils/http-client.js";
 
@@ -46,15 +47,12 @@ interface IntrospectionData {
  */
 function parseIntrospectionResponse(body: string): IntrospectionData | null {
   try {
-    const parsed = JSON.parse(body);
-    const schema = parsed?.data?.__schema;
-    if (!schema || typeof schema !== "object") return null;
-
-    return {
-      queryType: schema.queryType?.name != null,
-      mutationType: schema.mutationType?.name != null,
-      subscriptionType: schema.subscriptionType?.name != null,
-    };
+    const parsed: unknown = JSON.parse(body);
+    if (!isRecord(parsed) || !isRecord(parsed.data) || !isRecord(parsed.data.__schema)) return null;
+    const schema = parsed.data.__schema;
+    const named = (value: unknown) => isRecord(value) && typeof value.name === "string" && !!value.name.trim();
+    if (!named(schema.queryType)) return null;
+    return { queryType: true, mutationType: named(schema.mutationType), subscriptionType: named(schema.subscriptionType) };
   } catch {
     return null;
   }
@@ -66,27 +64,18 @@ function parseIntrospectionResponse(body: string): IntrospectionData | null {
  */
 function isIntrospectionDisabled(body: string): boolean {
   try {
-    const parsed = JSON.parse(body);
-    if (!parsed?.errors || !Array.isArray(parsed.errors)) return false;
+    const parsed: unknown = JSON.parse(body);
+    if (!isRecord(parsed) || !Array.isArray(parsed.errors)) return false;
 
     return parsed.errors.some(
-      (err: { message?: string }) =>
-        typeof err.message === "string" &&
+      (err: unknown) =>
+        isRecord(err) && typeof err.message === "string" &&
         err.message.toLowerCase().includes("introspection"),
     );
   } catch {
     return false;
   }
 }
-
-/** Returns true if response is a 401/403 HTTP error */
-function isAuthRequired(statusCode: number | undefined): boolean {
-  return statusCode === 401 || statusCode === 403;
-}
-
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
 
 /**
  * Probe common GraphQL endpoint paths via POST introspection query.
@@ -95,9 +84,9 @@ function isAuthRequired(statusCode: number | undefined): boolean {
  * 1. POST introspection query with Content-Type: application/json
  * 2. Parse response:
  *    - pass: 200 + valid __schema in response
- *    - partial: 200 + errors mentioning "introspection" (disabled)
- *    - partial: 401/403 (auth required)
- *    - skip: 404, non-JSON, connection error
+ *    - partial: 200 or 400 with GraphQL errors mentioning introspection
+ *    - partial: 401/403 when the control path is absent
+ *    - unmeasured: transport failures and site-wide auth gates
  *
  * Returns early on first successful detection (highest confidence first).
  */
@@ -108,25 +97,16 @@ export async function checkGraphql(
   const id = "graphql_endpoint";
   const label = "GraphQL Endpoint";
 
-  // Fire all probes in parallel
-  const responses = await Promise.all(
-    GRAPHQL_PATHS.map((path) =>
-      httpGet(new URL(path, baseUrl).href, {
-        method: "POST",
-        timeout,
-        body: INTROSPECTION_QUERY,
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-      }),
-    ),
-  );
+  const probe = (path: string) => httpGet(new URL(path, baseUrl).href, {
+    method: "POST", timeout, body: INTROSPECTION_QUERY, retry: false, captureFullErrorBody: true,
+    headers: { "Content-Type": "application/json", Accept: "application/graphql-response+json, application/json;q=0.9" },
+  });
+  const responses = await Promise.all(GRAPHQL_PATHS.map(probe));
 
   // Phase 1: Check for successful introspection (pass)
   for (let i = 0; i < responses.length; i++) {
     const response = responses[i];
-    if (!response.ok) continue;
+    if (!response.ok || unmeasured(response)) continue;
 
     const introspection = parseIntrospectionResponse(response.body);
     if (introspection) {
@@ -157,9 +137,10 @@ export async function checkGraphql(
   // Phase 2: Check for introspection-disabled endpoints (partial)
   for (let i = 0; i < responses.length; i++) {
     const response = responses[i];
-    if (!response.ok) continue;
-
-    if (isIntrospectionDisabled(response.body)) {
+    const body = response.ok && !unmeasured(response) ? response.body :
+      !response.ok && response.error.kind === "http_error" && response.error.statusCode === 400 &&
+      !response.response?.bodyIncomplete ? response.response?.body : undefined;
+    if (body && isIntrospectionDisabled(body)) {
       return {
         check: {
           id,
@@ -177,14 +158,9 @@ export async function checkGraphql(
   }
 
   // Phase 3: Check for auth-protected endpoints (partial)
-  for (let i = 0; i < responses.length; i++) {
-    const response = responses[i];
-    if (response.ok) continue;
-
-    if (
-      response.error.kind === "http_error" &&
-      isAuthRequired(response.error.statusCode)
-    ) {
+  const i = responses.findIndex(authDenied);
+  if (i !== -1) {
+    if (missingControl(await probe(new URL("milieu-graphql-control", new URL(GRAPHQL_PATHS[i], baseUrl)).pathname))) {
       return {
         check: {
           id,
@@ -203,13 +179,14 @@ export async function checkGraphql(
   }
 
   // Phase 4: Budget starvation is not evidence of absence
-  if (responses.some((r) => !r.ok && r.error.kind === "request_budget_exhausted")) {
+  if (responses.some(unmeasured)) {
     return {
       check: {
         id,
         label,
         status: "error",
-        detail: "GraphQL discovery incomplete: scan request budget exhausted",
+        detail: responses.some(r => !r.ok && r.error.kind === "request_budget_exhausted")
+          ? "GraphQL discovery incomplete: scan request budget exhausted" : "GraphQL discovery incomplete: a probe could not be measured",
       },
       detected: false,
     };
@@ -221,7 +198,7 @@ export async function checkGraphql(
       id,
       label,
       status: "fail",
-      detail: "No GraphQL endpoint found",
+      detail: "No GraphQL endpoint found", data: { measured: true },
     },
     detected: false,
   };

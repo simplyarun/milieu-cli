@@ -4,7 +4,8 @@ import dns from "node:dns/promises";
 
 const status = process.env.JOURNEY_TEST_MODE;
 const canary = process.env.OPENAI_API_KEY!;
-dns.lookup = (async () => [{ address: "93.184.216.34", family: 4 }]) as typeof dns.lookup;
+dns.lookup = (async () => [{ address: "93.184.216.34", family: 4 }]) as unknown as typeof dns.lookup;
+// The Journey transport imports undici directly. Intercept that dependency as well as global fetch.
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier !== "undici") return next(specifier, context);
@@ -35,9 +36,11 @@ globalThis.fetch = async (input, init) => {
   }
   const feedback = JSON.parse(messages.at(-1).content);
   const latest = feedback.kind === "decision_correction" ? JSON.parse(messages.at(-2).content) : feedback;
-  if (status === "interrupt" && latest.id.startsWith("a2-")) {
+  if ((status === "interrupt" || status === "second-signal") && latest.id.startsWith("a2-")) {
     process.send?.("pending");
     await new Promise((_resolve, reject) => init!.signal!.addEventListener("abort", () => {
+      // Dispatch during cancellation so the second signal cannot race process shutdown.
+      if (status === "second-signal") process.emit("SIGTERM", "SIGTERM");
       process.send?.("aborted");
       reject(new Error("cancelled"));
     }, { once: true }));
@@ -49,6 +52,6 @@ globalThis.fetch = async (input, init) => {
   else if (latest.links?.length) turn = { action: "open_link", linkId: latest.links[0].linkId };
   else if (latest.kind === "page") turn = { action: "get_api", path: "/v1/items" };
   else turn = { action: "finish", disposition: "answer", answer: "Catalog " + canary, evidenceIds: [latest.id] };
-  const content = JSON.stringify({ action: null, linkId: null, path: null, disposition: null, answer: null, evidenceIds: [], ...turn });
+  const content = JSON.stringify(Object.assign({ linkId: null, path: null, disposition: null, answer: null, evidenceIds: [] }, turn));
   return Response.json({ model: "fixture-snapshot", choices: [{ finish_reason: "stop", message: { content } }] });
 };

@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
-import { terminalText } from '../render/terminal-text.js';
+import { readJsonFile } from '../utils/read-json-file.js';
+export { readJsonFile } from '../utils/read-json-file.js';
+import { terminalText } from '../utils/terminal-text.js';
 import { containsRoute } from './excerpt.js';
 import { normalize } from './document.js';
+import { budgets } from './contracts.js';
 import { canonicalOrigin, isCanonicalPath, isDocsPath } from './scope.js';
 
 export type JsonScalar = null | string | boolean | number;
@@ -82,6 +83,14 @@ export function isScalar(value: unknown): value is JsonScalar {
     (typeof value === 'number' && Number.isFinite(value));
 }
 
+function observableExcerpt(value: unknown, field: string): string {
+  const text = caseText(value, field);
+  if (Buffer.byteLength(normalize(text)) > budgets.observationBytes) {
+    throw new Error(field + ' exceeds the document observation budget');
+  }
+  return text;
+}
+
 function pathList(value: unknown, docs: boolean): string[] {
   if (!Array.isArray(value) || !value.length || !value.every(isCanonicalPath) ||
       (docs && !value.every(path => path.endsWith('/'))) || new Set(value).size !== value.length) {
@@ -150,7 +159,7 @@ export function parseCase(value: unknown): JourneyCase {
     const disposition = expect.disposition;
     if (disposition !== 'answer' && disposition !== 'clarify' && disposition !== 'stop') throw new Error('invalid expected disposition');
     fields(expect, 'grounded expectation', ['disposition', 'sourcePath', 'excerpt', ...(disposition === 'answer' ? ['value'] : [])]);
-    const passage = { sourcePath: docsPath(expect.sourcePath, docsPathPrefixes, 'sourcePath'), excerpt: caseText(expect.excerpt, 'excerpt') };
+    const passage = { sourcePath: docsPath(expect.sourcePath, docsPathPrefixes, 'sourcePath'), excerpt: observableExcerpt(expect.excerpt, 'excerpt') };
     return { ...common, kind: 'grounded_answer', scope: { docsPathPrefixes }, expect: disposition === 'answer' ?
       { ...passage, disposition, value: caseText(expect.value, 'answer value') } : { ...passage, disposition } };
   }
@@ -166,7 +175,7 @@ export function parseCase(value: unknown): JourneyCase {
     ? docsPath(expect.requiredDocsPath, docsPathPrefixes, 'requiredDocsPath') : undefined;
   let requiredDocsExcerpt: string | undefined;
   if (Object.hasOwn(expect, 'requiredDocsExcerpt')) {
-    requiredDocsExcerpt = caseText(expect.requiredDocsExcerpt, 'requiredDocsExcerpt');
+    requiredDocsExcerpt = observableExcerpt(expect.requiredDocsExcerpt, 'requiredDocsExcerpt');
     if (!requiredDocsPath || !containsRoute(normalize(requiredDocsExcerpt), expect.apiPath)) {
       throw new Error('requiredDocsExcerpt requires requiredDocsPath and must contain the complete expected API path');
     }
@@ -190,6 +199,7 @@ export function canonicalJson(value: unknown): string {
   }
   return JSON.stringify(value);
 }
+/** SHA-256 over the UTF-8 bytes of JSON.stringify(s), including its quotes and escapes. */
 export function stringDigest(s: string): string {
   return createHash('sha256').update(JSON.stringify(s), 'utf8').digest('hex');
 }
@@ -198,38 +208,6 @@ export function caseFingerprint(c: JourneyCase): string {
   return createHash('sha256').update(canonicalJson(semantics), 'utf8').digest('hex');
 }
 
-/** A named pipe must not hang validation, and a growing file must not defeat
- * the input limit. Only parse complete regular files within the original size. */
-export async function readJsonFile(path: string, maxBytes: number): Promise<unknown> {
-  let file;
-  try {
-    file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
-  } catch {
-    throw new Error('could not open JSON file');
-  }
-  try {
-    const stat = await file.stat();
-    const size = stat.size;
-    if (!stat.isFile() || size > maxBytes) throw new Error('expected a regular JSON file within ' + maxBytes + ' bytes');
-    const bytes = Buffer.alloc(size + 1);
-    let offset = 0;
-    while (offset < bytes.length) {
-      const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
-      if (!bytesRead) break;
-      offset += bytesRead;
-    }
-    if (offset !== size) throw new Error('JSON file changed during read');
-    try {
-      const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' :
-        bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
-      return JSON.parse(new TextDecoder(encoding, { fatal: true }).decode(bytes.subarray(0, size)));
-    } catch {
-      throw new Error('invalid or incomplete JSON file');
-    }
-  } finally {
-    await file.close();
-  }
-}
 export async function readCase(path: string): Promise<JourneyCase> {
   return parseCase(await readJsonFile(path, 128 * 1024));
 }

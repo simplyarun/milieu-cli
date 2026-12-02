@@ -20,7 +20,7 @@ function makeCtx(overrides?: Partial<ScanContext["shared"]>): ScanContext {
   return {
     url: "https://example.com", domain: "example.com", baseUrl: "https://example.com",
     options: { timeout: 5000 },
-    shared: { openApiDetected: false, openApiSpec: null, llmsTxtBody: null, ...overrides },
+    shared: { pageBody: "", openApiDetected: false, openApiSpec: null, llmsTxtBody: null, ...overrides },
   };
 }
 
@@ -65,6 +65,7 @@ describe("runContextBridge", () => {
       return makeFailure(404);
     });
     const result = await runContextBridge(makeCtx());
+    expect(mockHttpGet.mock.calls.filter(([url]) => url === "https://example.com/api")).toHaveLength(1);
     expect(result.score).toBe(28);
     expect(result.scoreLabel).toBe("fail");
   });
@@ -72,6 +73,11 @@ describe("runContextBridge", () => {
   it("uses lower thresholds (>=60 pass, >=30 partial)", async () => {
     const result = await runContextBridge(makeCtx());
     expect(result.scoreLabel).toBe("fail"); // score 0 < 30
+  });
+
+  it("withholds negative conclusions when terms and contact sources could not be read", async () => {
+    const result = await runContextBridge(makeCtx({ pageBody: undefined, securityTxtIncomplete: true }));
+    for (const id of ["context_tos_url", "context_contact_info"]) expect(result.checks.find(check => check.id === id)?.status).toBe("error");
   });
 
   it("returns durationMs >= 0", async () => {

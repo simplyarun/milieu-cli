@@ -33,6 +33,23 @@ describe("checkLlmsTxt", () => {
     mockHttpGet.mockReset();
   });
 
+  it("counts titled, angle-bracket and relative links", () => {
+    expect(analyzeLlmsContent('[a](/p "t") [b](</q>) [c](plans) - [d](../x): notes').linkCount).toBe(4);
+  });
+
+  it("does not count a link whose destination or title contains a bracket", () => {
+    // A title class that admits "[" stays linear (bounded scan), so timing cannot guard it; pin the result.
+    expect(analyzeLlmsContent('[x](/a[1]) [y](/b "t[1]")').linkCount).toBe(0);
+  });
+
+  it("limits the heading preview while preserving the index for downstream checks", async () => {
+    const body = "# " + "x".repeat(600);
+    mockHttpGet.mockResolvedValue(makeSuccess(body));
+    const result = await checkLlmsTxt("https://example.com");
+    expect(result.check.data?.firstLine).toHaveLength(512);
+    expect(result.body).toBe(body);
+  });
+
   it("returns Check with id 'llms_txt' and label 'llms.txt'", async () => {
     mockHttpGet.mockResolvedValue(make404());
     const { check } = await checkLlmsTxt("https://example.com");
@@ -41,12 +58,12 @@ describe("checkLlmsTxt", () => {
   });
 
   it("returns pass with quality data when body has H1, sections, and links", async () => {
-    mockHttpGet.mockResolvedValue(makeSuccess("# My Site\n\n## Overview\nSee https://example.com/docs for details"));
+    mockHttpGet.mockResolvedValue(makeSuccess("# My Site\n\n## Overview\nSee [guide](/docs) for details"));
     const { check } = await checkLlmsTxt("https://example.com");
     expect(check.status).toBe("pass");
-    expect(check.detail).toBe("llms.txt found (63 bytes, 1 sections, 1 links)");
+    expect(check.detail).toBe("llms.txt found (53 bytes, 1 sections, 1 links)");
     expect(check.data).toMatchObject({
-      sizeBytes: 63,
+      sizeBytes: 53,
       firstLine: "# My Site",
       sectionCount: 1,
       linkCount: 1,
@@ -202,7 +219,7 @@ describe("checkLlmsFullTxt", () => {
 
 describe("analyzeLlmsContent", () => {
   it("counts sections, links, lines, and detects API references", () => {
-    const body = "# Title\n\n## Overview\nSome text\n\n## API\nUse https://api.example.com/v1 and https://docs.example.com\n";
+    const body = "# Title\n\n## Overview\nSome text\n\n## API\nUse [API](https://api.example.com/v1) and [docs](/docs)\n";
     const result = analyzeLlmsContent(body);
     expect(result.sectionCount).toBe(2);
     expect(result.linkCount).toBe(2);

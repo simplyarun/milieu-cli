@@ -29,7 +29,7 @@ export function summarizeSeparation(checks: Check[], contract?: Check, graphql?:
       else if (Array.isArray(docs.data.observations) && docs.data.observations.some(o => o?.state === "homepage-fallback")) {
         parts.push("Docs path returned the homepage");
       }
-    } else if (Array.isArray(docs?.data?.fetchedUrls) && docs.data.fetchedUrls.length) parts.push("Docs path fetched");
+    }
   }
   const sdk = byId.get("sdk_references");
   if (sdk?.status === "pass") {

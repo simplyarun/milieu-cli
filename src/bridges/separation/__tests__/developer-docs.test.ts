@@ -6,6 +6,8 @@ vi.mock("../../../utils/http-client.js", () => ({
   httpGet: vi.fn(),
 }));
 
+import * as html from "../../../utils/html.js";
+import { inspectableDoc } from "../docs-discovery.js";
 import { checkSdkReferences } from "../sdk-references.js";
 import { checkWebhookSupport } from "../webhook-support.js";
 import { linkedDocWasFetched } from "../published-routes.js";
@@ -131,8 +133,8 @@ describe("checkDeveloperDocs", () => {
     mockAllProbesFail();
     const html = '<a HREF = developers/start>Dev</a><a class="menu" href="https://help.example.org/en/docs/start">Docs</a>';
     const { check } = await checkDeveloperDocs("https://example.com", html);
-    expect(check.data?.paths).toEqual(["/docs", "/developers"]);
-    expect(check.data?.linkedUrls).toEqual(["https://example.com/developers/start", "https://help.example.org/en/docs/start"]);
+    expect(check.data?.paths).toEqual(["/developers"]);
+    expect(check.data?.linkedUrls).toEqual(["https://example.com/developers/start"]);
     expect(check.data?.fetchedUrls).toEqual([]);
     expect(check.data?.fetchesComplete).toBe(true);
   });
@@ -142,9 +144,9 @@ describe("checkDeveloperDocs", () => {
     const html = ["docs", "developer", "developers", "docs-other", "support"].map(name =>
       '<a href="https://' + name + '.example.org/#start">Link</a>').join("");
     const { check } = await checkDeveloperDocs("https://example.com", html);
-    expect(check.status).toBe("pass");
+    expect(check.status).toBe("fail");
     expect(check.data).toMatchObject({ paths: [], fetchedUrls: [], linksMeasured: true, fetchesComplete: true,
-      linkedUrls: ["https://docs.example.org/", "https://developer.example.org/", "https://developers.example.org/"] });
+      linkedUrls: [], externalOrigins: ["https://docs.example.org", "https://developer.example.org", "https://developers.example.org"] });
     for (const [url] of vi.mocked(httpGet).mock.calls) {
       expect(new URL(url).origin).toBe("https://example.com");
     }
@@ -174,7 +176,7 @@ describe("checkDeveloperDocs", () => {
     const { check } = await checkDeveloperDocs("https://example.com", html, 5000, "https://example.org/landing/");
     expect(check.data).toMatchObject({
       paths: ["/docs"],
-      linkedUrls: ["https://example.org/landing/docs/Guide", "https://example.org/en/docs"],
+      linkedUrls: ["https://example.org/landing/docs/Guide"],
       fetchedUrls: ["https://help.example.org/Docs/index/"],
       linksMeasured: true, fetchesComplete: false,
     });
@@ -361,7 +363,7 @@ describe("documentation identity and downstream attribution", () => {
       ? { ...makeSuccess(final, guide + bait), redirects: [url] } : makeFailure(url));
     const result = await checkDeveloperDocs(origin, href, 100, makeSuccess(origin + "/", href));
     expect(result.check.data?.verifiedUrls).toEqual([final]);
-    expect(result.pages).toEqual([{ content: guide + bait, source: "/reference/start" }]);
+    expect(result.pages).toMatchObject([{ content: guide + bait, source: "/reference/start" }]);
     expect(checkWebhookSupport(result.pages).status).toBe("pass");
   });
 
@@ -370,7 +372,7 @@ describe("documentation identity and downstream attribution", () => {
     mockAllProbesFail();
     const result = await checkDeveloperDocs(docsOrigin, guide, 100, makeSuccess(docsOrigin + "/", guide));
     expect(result.check.data?.verifiedUrls).toEqual([docsOrigin + "/"]);
-    expect(result.pages).toEqual([{ content: guide, source: "/" }]);
+    expect(result.pages).toMatchObject([{ content: guide, source: "/" }]);
     expect(vi.mocked(httpGet).mock.calls).toHaveLength(5);
   });
 });
@@ -450,4 +452,36 @@ describe("formats published alongside the first same-origin docs page", () => {
     expect(JSON.stringify(check)).not.toContain("secret");
     expect(vi.mocked(httpGet).mock.calls.every(([url]) => url.startsWith(origin + "/") && !url.includes("secret"))).toBe(true);
   });
+});
+
+it("keeps lookalike docs hosts as external references and ignores marketing copy at /docs", async () => {
+  mockProbePass("/docs", '<h1>Documentation</h1><p>Get in touch for a guide.</p>');
+  const html = '<a href="https://docs.example.com.other.test/">Partner</a>';
+  const { check } = await checkDeveloperDocs("https://example.com", html);
+  expect(check.status).toBe("fail");
+  expect(check.data).toMatchObject({ linkedUrls: [], verifiedUrls: [], externalOrigins: ["https://docs.example.com.other.test"] });
+});
+
+describe("docs media types", () => {
+  it.each(["Text/HTML; charset=UTF-8", "application/xhtml+xml"])("applies the parse guard to %s", type => {
+    const guard = vi.spyOn(html, "inspectableHtml");
+    try {
+      const page = makeSuccess("https://example.com/docs");
+      const markdown = { ...page, body: "# Types\nOption<T>", headers: { "content-type": "text/markdown" } };
+      expect(inspectableDoc(markdown)).toBe(markdown);
+      expect(guard).not.toHaveBeenCalled();
+      const htmlPage = { ...page, headers: { "content-type": type } };
+      expect(inspectableDoc(htmlPage)).toBe(htmlPage);
+      expect(guard).toHaveBeenCalledWith(htmlPage);
+    } finally {
+      guard.mockRestore();
+    }
+  });
+});
+
+it("uses the XHTML docs page as published integration evidence", async () => {
+  vi.mocked(httpGet).mockImplementation(async url => new URL(url).pathname === "/docs"
+    ? { ...makeSuccess(url), headers: { "content-type": "application/xhtml+xml" } } : makeFailure(url));
+  const { check } = await checkDeveloperDocs("https://example.com", "", 1000, makeSuccess("https://example.com", ""));
+  expect(check).toMatchObject({ status: "pass", data: { verifiedUrls: ["https://example.com/docs"] } });
 });

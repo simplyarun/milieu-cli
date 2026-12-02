@@ -1,9 +1,8 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { progressBar } from "../progress-bar.js";
 import { green, yellow, red } from "../colors.js";
 
 const ANSI_REGEX =
-  // eslint-disable-next-line no-control-regex
   /[\u001b\u009b][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><]/g;
 
 function stripAnsi(text: string): string {
@@ -17,6 +16,14 @@ function ansiPrefix(text: string): string {
 }
 
 describe("progressBar", () => {
+  it("clamps invalid scores and uses ASCII for a limited terminal", () => {
+    vi.stubEnv("TERM", "linux");
+    try {
+      expect(stripAnsi(progressBar(150))).toBe("#".repeat(12));
+      for (const score of [-5, Infinity, NaN]) expect(stripAnsi(progressBar(score))).toBe("-".repeat(12));
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it("progressBar(100) returns 12 visible characters", () => {
     const bar = progressBar(100);
     expect(stripAnsi(bar)).toHaveLength(12);

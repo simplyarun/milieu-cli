@@ -1,84 +1,17 @@
-import type { Check, ContentSource, HttpSuccess } from "../../core/types.js";
-import { classifyDoc, htmlLinks, type PublishedSources } from "./published-routes.js";
+import { linkedRegistry, REGISTRY_PATTERNS } from "../../utils/package-registry.js";
+import { parseReference } from "../../utils/url.js";
+import { isHtmlMediaType, mediaType } from "../../utils/http-types.js";
+import type { Check, HttpSuccess } from "../../core/types.js";
+import { classifyDoc, htmlLinks, sourceDocument, isMarkdownSource, type DiscoverySource, type PublishedSources } from "./published-routes.js";
 
-/** Registry detection pattern with URL and optional install command regex */
-interface RegistryPattern {
-  name: string;
-  urlPattern: RegExp;
-  installPattern?: RegExp;
-}
-
-/** Package registry patterns for SDK/package reference detection */
-const REGISTRY_PATTERNS: RegistryPattern[] = [
-  {
-    name: "npm",
-    urlPattern: /npmjs\.com\/package\//i,
-    installPattern: /npm\s+install\s+\S/i,
-  },
-  {
-    name: "npm (CDN)",
-    urlPattern: /cdn\.jsdelivr\.net\/npm\/|unpkg\.com\//i,
-  },
-  {
-    name: "PyPI",
-    urlPattern: /pypi\.org\/project\//i,
-    installPattern: /pip\s+install\s+\S/i,
-  },
-  {
-    name: "Maven",
-    urlPattern: /search\.maven\.org|mvnrepository\.com/i,
-    installPattern: /<groupId>/i,
-  },
-  {
-    name: "NuGet",
-    urlPattern: /nuget\.org\/packages\//i,
-    installPattern: /dotnet\s+add\s+package\s+\S/i,
-  },
-  {
-    name: "Go",
-    urlPattern: /pkg\.go\.dev\//i,
-    installPattern: /go\s+get\s+\S/i,
-  },
-  {
-    name: "RubyGems",
-    urlPattern: /rubygems\.org\/gems\//i,
-    installPattern: /gem\s+install\s+\S/i,
-  },
-  {
-    name: "Packagist",
-    urlPattern: /packagist\.org\/packages\//i,
-    installPattern: /composer\s+require\s+\S/i,
-  },
-  {
-    name: "Crates.io",
-    urlPattern: /crates\.io\/crates\//i,
-    installPattern: /cargo\s+add\s+\S/i,
-  },
-];
-
-/** A target path on the actual registry host. Ordinary mentions keep their weaker, historical meaning. */
-export function linkedRegistry(url: URL): string | undefined {
-  if (url.username || url.password || !["https:", "http:"].includes(url.protocol)) return;
-  const host = url.hostname.toLowerCase().replace(/^www\./, "");
-  const candidate = host + url.pathname;
-  for (const { name, urlPattern } of REGISTRY_PATTERNS) {
-    const match = urlPattern.exec(candidate);
-    if (!match || match.index !== 0 || match[0].split("/")[0].toLowerCase() !== host) continue;
-    if (name === "Maven" && !/^\/artifact\/[^/]+\/[^/]+/.test(url.pathname)) continue;
-    if (name === "Packagist" && !/^\/packages\/[^/]+\/[^/]+/i.test(url.pathname)) continue;
-    if (name === "npm" && /^\/package\/@[^/]+\/?$/i.test(url.pathname)) continue;
-    if (name === "Go" && /^\/(search|about|license-policy)(\/|$)/i.test(url.pathname)) continue;
-    if (!candidate.slice(match[0].length).replace(/^\/+/, "")) continue;
-    return name;
-  }
-}
+export { linkedRegistry } from "../../utils/package-registry.js";
 
 interface PageInputs {
   homepage?: HttpSuccess;
   docs?: PublishedSources;
 }
 
-function collectPackageLinks(sources: ContentSource[], inputs?: PageInputs) {
+function collectPackageLinks(sources: DiscoverySource[], inputs?: PageInputs) {
   const links = new Set<string>();
   const pages = new Set<string>();
   const linkedRegistries = new Set<string>();
@@ -94,8 +27,8 @@ function collectPackageLinks(sources: ContentSource[], inputs?: PageInputs) {
   function inspect(response: HttpSuccess, knownLinks?: URL[]) {
     const url = new URL(response.url);
     if (url.username || url.password || url.search) { complete = false; return; }
-    const contentType = response.headers["content-type"]?.split(";")[0].trim().toLowerCase();
-    if (contentType !== "text/html") { complete = false; return; }
+    const contentType = mediaType(response.headers);
+    if (!isHtmlMediaType(contentType)) { complete = false; return; }
     if (response.bodyIncomplete || response.status === 206 || response.headers["content-range"]) complete = false;
     const source = url.origin + url.pathname;
     if (!pages.has(source)) collect(knownLinks ?? htmlLinks(response.body, url.href));
@@ -111,7 +44,7 @@ function collectPackageLinks(sources: ContentSource[], inputs?: PageInputs) {
   } else {
     // Standalone callers may have only the page body. Absolute hrefs still have a destination.
     for (const source of sources) {
-      if (source.source !== "llms.txt") collect(htmlLinks(source.content));
+      if (!isMarkdownSource(source)) collect(sourceDocument(source).links);
     }
   }
   const evidence = { packageLinks: [...links].sort(), packageLinkPages: [...pages].sort(), packageLinksComplete: complete };
@@ -127,7 +60,7 @@ function collectPackageLinks(sources: ContentSource[], inputs?: PageInputs) {
  *
  * Pure function -- no HTTP calls.
  */
-export function checkSdkReferences(sources: ContentSource[], inputs?: PageInputs): Check {
+export function checkSdkReferences(sources: DiscoverySource[], inputs?: PageInputs): Check {
   const id = "sdk_references";
   const label = "SDK/Package References";
 
@@ -135,16 +68,18 @@ export function checkSdkReferences(sources: ContentSource[], inputs?: PageInputs
   const detectedSources: string[] = [];
   const { evidence, linkedRegistries } = collectPackageLinks(sources, inputs);
 
-  for (const { content, source } of sources) {
+  for (const source of sources) {
+    const doc = isMarkdownSource(source) ? undefined : sourceDocument(source);
+    const visible = doc?.text ?? source.content;
+    const references = new Set(doc?.links.map(linkedRegistry));
+    for (const [raw] of visible.matchAll(/https?:\/\/[^\s<>"'`)\]]+/gi)) {
+      const url = parseReference(raw);
+      if (url) references.add(linkedRegistry(url));
+    }
     for (const registry of REGISTRY_PATTERNS) {
-      if (detected.includes(registry.name)) continue;
-      const matched =
-        registry.urlPattern.test(content) ||
-        (registry.installPattern !== undefined &&
-          registry.installPattern.test(content));
-      if (matched) {
-        detected.push(registry.name);
-        if (!detectedSources.includes(source)) detectedSources.push(source);
+      if (references.has(registry.name) || registry.installPattern?.test(visible)) {
+        if (!detected.includes(registry.name)) detected.push(registry.name);
+        if (!detectedSources.includes(source.source)) detectedSources.push(source.source);
       }
     }
   }

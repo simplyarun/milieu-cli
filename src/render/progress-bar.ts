@@ -1,3 +1,5 @@
+import { asciiTerminal } from "./symbols.js";
+import { scoreLabel } from "../core/scoring.js";
 import { green, yellow, red } from "./colors.js";
 
 /**
@@ -8,13 +10,14 @@ import { green, yellow, red } from "./colors.js";
  * - U+2588 (full block) for filled
  * - U+2591 (light shade) for empty
  */
-export function progressBar(score: number): string {
+export function progressBar(score: number, label = scoreLabel(Number.isFinite(score) ? score : 0)): string {
   const width = 12;
-  const filled = Math.round((score / 100) * width);
+  const filled = Number.isFinite(score) ? Math.round(Math.max(0, Math.min(100, score)) * width / 100) : 0;
   const empty = width - filled;
-  const bar = "\u2588".repeat(filled) + "\u2591".repeat(empty);
+  const ascii = asciiTerminal();
+  const bar = (ascii ? "#" : "█").repeat(filled) + (ascii ? "-" : "░").repeat(empty);
 
-  if (score >= 80) return green(bar);
-  if (score >= 40) return yellow(bar);
+  if (label === "pass") return green(bar);
+  if (label === "partial") return yellow(bar);
   return red(bar);
 }

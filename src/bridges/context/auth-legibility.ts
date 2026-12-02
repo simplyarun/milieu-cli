@@ -1,10 +1,12 @@
+import { parseReference } from "../../utils/url.js";
+import { mediaType } from "../../utils/http-types.js";
+import { isRecord } from "../standards/probe-evidence.js";
 import type { Check, ScanContext } from "../../core/types.js";
-import { httpGet } from "../../utils/http-client.js";
-import { observeProbe, selectProbe, type Probe } from "./probe.js";
+import { observeProbe, readProbe, type Probe, type ProbeCache } from "./probe.js";
 
 import { observeOAuth } from "./oauth-metadata.js";
 
-const DOCS_URL_KEYS = ["docs_url", "documentation_url", "help_url", "docs", "documentation", "help", "more_info"];
+const DOCS_URL_KEYS = ["doc_url", "docs_url", "documentation_url", "help_url", "docs", "documentation", "help", "more_info", "type"];
 
 const id = "context_auth_legibility";
 const label = "Auth Legibility";
@@ -15,18 +17,25 @@ function gradeRejection(
   probe: Probe,
 ): Check {
   const signals: string[] = [];
-  const contentType = (response.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+  const contentType = mediaType(response.headers);
   if (response.headers["www-authenticate"]) signals.push("www-authenticate");
-  if (contentType === "application/json" || contentType === "application/problem+json") {
+  if (contentType === "application/json" || contentType.endsWith("+json")) {
     try {
       const parsed: unknown = JSON.parse(response.body);
-      if (parsed !== null && typeof parsed === "object") {
+      if (isRecord(parsed)) {
         signals.push("json_error_body");
-        const hasDocsUrl = Object.entries(parsed).some(([key, value]) => {
-          if (!DOCS_URL_KEYS.includes(key.toLowerCase()) || typeof value !== "string") return false;
-          const url = URL.parse(value);
+        const fields = [...Object.entries(parsed), ...Object.entries(isRecord(parsed.error) ? parsed.error : {})];
+        const webLink = (value: unknown): boolean => {
+          if (typeof value !== "string") return false;
+          const url = parseReference(value);
           return url?.protocol === "http:" || url?.protocol === "https:";
-        });
+        };
+        const hasDocsUrl = fields.some(([key, value]) => DOCS_URL_KEYS.includes(key.toLowerCase()) && webLink(value)) ||
+          (contentType === "application/vnd.api+json" && Array.isArray(parsed.errors) && parsed.errors.some(error => {
+            if (!isRecord(error) || !isRecord(error.links)) return false;
+            const about = error.links.about;
+            return webLink(isRecord(about) ? about.href : about);
+          }));
         if (hasDocsUrl) signals.push("docs_url");
       }
     } catch { /* Invalid JSON supplies no structured error evidence. */ }
@@ -37,10 +46,14 @@ function gradeRejection(
   return { id, label, status: "fail", detail: "API returns opaque rejection with no guidance for agents", data };
 }
 
-export async function checkAuthLegibility(ctx: ScanContext): Promise<Check> {
-  const selected = selectProbe(ctx, "auth");
-  const probeTimeout = Math.min(ctx.options.timeout ?? 10000, 5000);
-  const result = await httpGet(selected.probeUrl, { timeout: probeTimeout });
+export async function checkAuthLegibility(ctx: ScanContext, cache?: ProbeCache): Promise<Check> {
+  const probeResult = await readProbe(ctx, "auth", cache);
+  if (!probeResult) {
+    const check: Check = { id, label, status: "error", detail: "OpenAPI inspection exceeded its work limit during probe selection",
+      data: { measurement: "unmeasured", measured: false } };
+    return check;
+  }
+  const { selected, result, timeout } = probeResult;
   const { data: probe, attributable, html } = observeProbe(selected, result);
   const { httpStatus } = probe;
 
@@ -48,7 +61,7 @@ export async function checkAuthLegibility(ctx: ScanContext): Promise<Check> {
       result.response && (httpStatus === 401 || httpStatus === 403)) {
     const check = gradeRejection(result.response, probe);
     if (probe.probeSource === "protected_operation") {
-      const oauth = await observeOAuth(result.response.headers["www-authenticate"] ?? "", probe.probeUrl, probeTimeout);
+      const oauth = await observeOAuth(result.response.headers["www-authenticate"] ?? "", probe.probeUrl, timeout);
       if (oauth) check.data = { ...check.data, oauth };
     }
     return check;

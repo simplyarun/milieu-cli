@@ -1,4 +1,7 @@
+import { parseReference } from "../../utils/url.js";
 import type { HttpResponse, HttpSuccess } from "../../core/types.js";
+import { inspectableHtml, looksLikeHtml } from "../../utils/html.js";
+import { isHtmlMediaType, mediaType } from "../../utils/http-types.js";
 import { httpGet } from "../../utils/http-client.js";
 import { gradeLlmsIndex } from "../standards/llms-txt.js";
 import { isMarkdownContentType } from "../standards/markdown-negotiation.js";
@@ -6,8 +9,17 @@ import { completeRepresentation, safeUrl, type DocFetch } from "./published-rout
 
 export const DOCS_BODY_LIMIT = 1_048_576;
 
-export function boundedDocGet(url: URL, timeout?: number) {
+function docGet(url: URL, timeout?: number) {
   return httpGet(url.href, { timeout, retry: false, maxRedirects: 0, maxBodyBytes: DOCS_BODY_LIMIT });
+}
+
+/** A docs response is parsed only when it is served as HTML; Markdown and other bodies keep their content. */
+export function inspectableDoc<T extends HttpResponse>(response: T): T {
+  return isHtmlMediaType(mediaType(response.ok ? response.headers : undefined)) ? inspectableHtml(response) : response;
+}
+
+export async function boundedDocGet(url: URL, timeout?: number) {
+  return inspectableDoc(await docGet(url, timeout));
 }
 
 function stateOf(response: HttpResponse) {
@@ -16,15 +28,11 @@ function stateOf(response: HttpResponse) {
   return response.error.kind === "http_error" && (status === 404 || status === 410) ? "absent" : "incomplete";
 }
 
-function looksLikeHtml(body: string) {
-  return /^\s*(?:<!--[\s\S]*?-->\s*)*(?:<!doctype\s+html|<(?:html|head|body|div|main|p|section|article|title|h[1-6])\b)/i.test(body);
-}
-
 function markdownLinks(body: string, base: string) {
   const links = new Set<string>();
   // llms.txt section entries are Markdown list items containing a link.
-  for (const match of body.matchAll(/^\s*[-*+]\s+\[[^\]\n]*\]\(\s*(?:<([^>\n]+)>|([^\s)]+))[^)\n]*\)/gm)) {
-    const url = URL.parse(match[1] ?? match[2], base);
+  for (const match of body.matchAll(/^[ \t]*[-*+][ \t]+\[[^\]\r\n]*\]\([ \t]*(?:<([^>\r\n]+)>|([^\s)]+))(?:[ \t][^)\r\n]*)?\)/gm)) {
+    const url = parseReference(match[1] ?? match[2], base);
     if (url && safeUrl(url)) links.add(url.origin + url.pathname);
     if (links.size >= 32) break;
   }
@@ -44,7 +52,8 @@ export async function discoverDocsFormats(
   async function read(url: URL) {
     let result = cache.get(url.href);
     if (!result) {
-      result = await boundedDocGet(url, timeout);
+      // llms.txt and Markdown alternates are never parsed as HTML.
+      result = await docGet(url, timeout);
       cache.set(url.href, result);
     }
     const state = result.ok && [...result.redirects, result.url].some(address => {

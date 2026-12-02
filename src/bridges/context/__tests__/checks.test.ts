@@ -5,7 +5,8 @@ import type { ParsedOpenApiSpec } from "../../schema/oas-types.js";
 vi.mock("../../../utils/http-client.js", () => ({ httpGet: vi.fn() }));
 
 import { httpGet } from "../../../utils/http-client.js";
-import { checkRateLimitHeaders } from "../rate-limits.js";
+import { checkRateLimitHeaders as readRateLimits } from "../rate-limits.js";
+import { SchemaWorkBudget, SchemaWorkLimit } from "../../schema/schema-sources.js";
 import { checkAuthClarity } from "../auth-clarity.js";
 import { checkAuthLegibility } from "../auth-legibility.js";
 import { checkTosUrl, checkContactInfo, extractTosUrl, extractTosUrlFromHtml } from "../tos-contact.js";
@@ -13,6 +14,11 @@ import { checkVersioningSignal } from "../versioning.js";
 import { checkAgentsJson } from "../agents-json.js";
 
 const mockHttpGet = vi.mocked(httpGet);
+
+async function checkRateLimitHeaders(ctx: ScanContext) {
+  const { check, headers } = await readRateLimits(ctx);
+  return { ...check, headers };
+}
 
 function makeCtx(overrides?: Partial<ScanContext>): ScanContext {
   return { url: "https://example.com", domain: "example.com", baseUrl: "https://example.com", options: { timeout: 5000 }, shared: {}, ...overrides };
@@ -41,7 +47,7 @@ function makeErrorResponse(status: number, headers: Record<string, string> = {},
 }
 
 describe("checkRateLimitHeaders", () => {
-  beforeEach(() => mockHttpGet.mockReset());
+  beforeEach(() => { mockHttpGet.mockReset(); });
   it("returns pass when x-ratelimit-limit header present", async () => {
     mockHttpGet.mockResolvedValue(makeSuccess("", { "x-ratelimit-limit": "100" }));
     const ctx = withApiOperation();
@@ -57,19 +63,19 @@ describe("checkRateLimitHeaders", () => {
     mockHttpGet.mockResolvedValue(makeSuccess("", {}));
     expect((await checkRateLimitHeaders(withApiOperation())).status).toBe("fail");
   });
-  it("stores response headers in ctx.shared.contextProbeHeaders", async () => {
+  it("returns response headers for the versioning check", async () => {
     const headers = { "x-ratelimit-limit": "100", "x-custom": "foo" };
     mockHttpGet.mockResolvedValue(makeSuccess("", headers));
     const ctx = withApiOperation();
-    await checkRateLimitHeaders(ctx);
-    expect(ctx.shared.contextProbeHeaders).toEqual(headers);
+    const result = await checkRateLimitHeaders(ctx);
+    expect(result.headers).toEqual(headers);
   });
   it("reports missing observations when the probe receives no response", async () => {
     mockHttpGet.mockResolvedValue(makeFailure());
     const ctx = withApiOperation();
     const result = await checkRateLimitHeaders(ctx);
     expect(result.status).toBe("error");
-    expect(ctx.shared.contextProbeHeaders).toEqual({});
+    expect(result.headers).toEqual({});
   });
   it("detects rate-limit headers on a non-2xx response (e.g. 429)", async () => {
     // Many APIs send rate-limit headers on error responses too; httpGet must
@@ -78,8 +84,15 @@ describe("checkRateLimitHeaders", () => {
     const ctx = withApiOperation();
     const result = await checkRateLimitHeaders(ctx);
     expect(result.status).toBe("pass");
-    expect(ctx.shared.contextProbeHeaders).toMatchObject({ "x-ratelimit-limit": "100" });
+    expect(result.headers).toMatchObject({ "x-ratelimit-limit": "100" });
   });
+  it("prefers the public GET and recognizes structured RateLimit headers", async () => {
+    const ctx = makeCtx({ shared: { openApiSpec: { security: [{ bearer: [] }],
+      paths: { "/private": { get: {} }, "/public": { get: { security: [{}] } } } } } });
+    mockHttpGet.mockImplementation(async url => makeSuccess("{}", { ratelimit: "limit=10" }, 200, url));
+    expect(await checkRateLimitHeaders(ctx)).toMatchObject({ status: "pass", data: { probeUrl: ctx.baseUrl + "/public", headerFound: "ratelimit" } });
+  });
+
   it("records a network error as unmeasured", async () => {
     mockHttpGet.mockResolvedValue({ ok: false, error: { kind: "dns", message: "dns fail", url: "https://example.com/api" } });
     const result = await checkRateLimitHeaders(withApiOperation());
@@ -94,7 +107,7 @@ describe("OpenAPI-derived requests", () => {
     ["operation", [{ url: "/ignored" }], [{ url: "../{version}", variables: { version: { default: "v3" } } }], "/v3/me"],
   ] as const)("honors %s server precedence for both probes", async (_level, pathServers, operationServers, expectedPath) => {
     const ctx = makeCtx({ shared: {
-      openApiCheck: { data: { documentUrl: "https://example.com/contracts/acme.json" } },
+      openApiCheck: { id: "openapi_spec", label: "OpenAPI Spec", status: "pass", data: { documentUrl: "https://example.com/contracts/acme.json" } },
       openApiSpec: { openapi: "3.0.3", servers: [{ url: "/v1" }], security: [{ bearer: [] }],
         paths: { "/me": { servers: pathServers, get: { servers: operationServers } } } },
     } });
@@ -103,7 +116,7 @@ describe("OpenAPI-derived requests", () => {
     const auth = await checkAuthLegibility(ctx);
     const expected = ctx.baseUrl + expectedPath;
     expect(mockHttpGet.mock.calls.map(([url]) => url)).toEqual([expected, expected]);
-    expect(rate.data).toMatchObject({ probeSource: "operation", probeUrl: expected, responseUrl: expected, httpStatus: 401, measurement: "measured" });
+    expect(rate.data).toMatchObject({ probeSource: "operation", probeUrl: expected, responseUrl: expected, httpStatus: 401, measurement: "unmeasured" });
     expect(auth.data).toMatchObject({ probeSource: "protected_operation", probeUrl: expected, responseUrl: expected, measurement: "challenged" });
   });
 
@@ -136,7 +149,7 @@ describe("OpenAPI-derived requests", () => {
       { "/tenant": items.Tenant, "/me": items.Me },
       { "/tenant": { $ref: "#/components/pathItems/Tenant" }, "/me": { $ref: "#/components/pathItems/Me" } },
     ]) {
-      const ctx = makeCtx({ shared: { openApiCheck: { data: { documentUrl: "https://example.com/contracts/spec.json" } }, openApiSpec: { ...contract, paths } } });
+      const ctx = makeCtx({ shared: { openApiCheck: { id: "openapi_spec", label: "OpenAPI Spec", status: "pass", data: { documentUrl: "https://example.com/contracts/spec.json" } }, openApiSpec: { ...contract, paths } } });
       mockHttpGet.mockReset().mockImplementation(async url => makeErrorResponse(401, { "www-authenticate": "Bearer" }, "", url));
       const rate = await checkRateLimitHeaders(ctx);
       const auth = await checkAuthLegibility(ctx);
@@ -155,7 +168,7 @@ describe("OpenAPI-derived requests", () => {
 
   it.each(["/v2", "../api", "https://elsewhere.example/v2"])("keeps off-origin server %s on the labelled fallback", async (server) => {
     const ctx = makeCtx({ shared: {
-      openApiCheck: { data: { documentUrl: "https://other.example/contracts/v1.json" } },
+      openApiCheck: { id: "openapi_spec", label: "OpenAPI Spec", status: "pass", data: { documentUrl: "https://other.example/contracts/v1.json" } },
       openApiSpec: { servers: [{ url: server }], paths: { "/me": { get: { security: [{ key: [] }] } } } },
     } });
     mockHttpGet.mockReset().mockResolvedValue(makeSuccess("{}", { "content-type": "application/json" }));
@@ -180,7 +193,7 @@ describe("OpenAPI-derived requests", () => {
     const check = await checkRateLimitHeaders(ctx);
     expect(check.status).toBe("error");
     expect(check.data).toMatchObject({ probeSource: "operation", httpStatus: status, measurement: "unmeasured", headerFound: null });
-    expect(ctx.shared.contextProbeHeaders).toEqual({});
+    expect(check.headers).toEqual({});
     expect(JSON.stringify(check)).not.toMatch(/ticket|secret|private/);
     expect((await checkAuthLegibility(ctx)).data?.measurement).toBe("unmeasured");
   });
@@ -197,9 +210,10 @@ describe("OpenAPI-derived requests", () => {
     ]) {
       mockHttpGet.mockReset().mockResolvedValue(result);
       const ctx = withApiOperation();
-      expect((await checkRateLimitHeaders(ctx)).data?.measurement).toBe("unmeasured");
+      const check = await checkRateLimitHeaders(ctx);
+      expect(check.data?.measurement).toBe("unmeasured");
       expect((await checkAuthLegibility(ctx)).data?.measurement).toBe("unmeasured");
-      expect(ctx.shared.contextProbeHeaders).toEqual({});
+      expect(check.headers).toEqual({});
     }
   });
 
@@ -231,7 +245,7 @@ describe("OpenAPI-derived requests", () => {
   it("skips invalid parameter lists and path templates when choosing a rate-limit probe", async () => {
     mockHttpGet.mockReset().mockResolvedValue(makeSuccess(""));
     const ctx = makeCtx({ shared: { openApiSpec: {
-      paths: { "/legacy": { get: { parameters: {} } }, "/users/{id}": { get: {} }, "/list": { get: {} } },
+      paths: { "/legacy": { get: { parameters: {} as unknown as [] } }, "/users/{id}": { get: {} }, "/list": { get: {} } },
     } } });
     await checkRateLimitHeaders(ctx);
     expect(mockHttpGet.mock.calls[0][0]).toBe(ctx.baseUrl + "/list");
@@ -239,7 +253,18 @@ describe("OpenAPI-derived requests", () => {
 });
 
 describe("checkAuthLegibility (reachable rejections)", () => {
-  beforeEach(() => mockHttpGet.mockReset());
+  beforeEach(() => { mockHttpGet.mockReset(); });
+
+  it("uses RFC 9457 type and nested vendor documentation links as evidence", async () => {
+    for (const body of [
+      { type: "https://example.com/problems/auth" }, { error: { doc_url: "https://example.com/auth" } },
+      { errors: [{ links: { about: "https://example.com/auth" } }] },
+      { errors: [{ links: { about: { href: "https://example.com/auth" } } }] },
+    ]) {
+      mockHttpGet.mockResolvedValue(makeErrorResponse(401, { "www-authenticate": "Bearer", "content-type": "application/vnd.api+json" }, JSON.stringify(body)));
+      expect((await checkAuthLegibility(withApiOperation())).status).toBe("pass");
+    }
+  });
 
   it("passes when a 401 guides the agent (WWW-Authenticate + JSON + docs_url)", async () => {
     mockHttpGet.mockResolvedValue(
@@ -403,7 +428,7 @@ describe("checkAuthClarity", () => {
 });
 
 describe("checkAuthLegibility", () => {
-  beforeEach(() => mockHttpGet.mockReset());
+  beforeEach(() => { mockHttpGet.mockReset(); });
   it("returns pass when 401 has WWW-Authenticate + JSON body + docs URL", async () => {
     mockHttpGet.mockResolvedValue(makeErrorResponse(
       401,
@@ -431,6 +456,10 @@ describe("checkAuthLegibility", () => {
 });
 
 describe("extractTosUrl", () => {
+  it("strips a mixed trailing punctuation run and keeps inner dots", () => {
+    expect(extractTosUrl("See https://example.com/tos.v2;:!?}.")).toBe("https://example.com/tos.v2");
+    expect(extractTosUrl("https://example.com/terms...html")).toBe("https://example.com/terms...html");
+  });
   it("accepts path segments and ignores unrelated words or query parameters", () => {
     expect(extractTosUrl("https://example.com/termstore https://example.com/?next=/terms")).toBeNull();
     expect(extractTosUrl("https://example.com/tos?lang=en")).toBe("https://example.com/tos?lang=en");
@@ -444,8 +473,8 @@ describe("extractTosUrl", () => {
   it("strips trailing period", () => {
     expect(extractTosUrl("Visit https://example.com/tos.")).toBe("https://example.com/tos");
   });
-  it("extracts URL with /legal as path segment", () => {
-    expect(extractTosUrl('{"url":"https://example.com/legal"}')).toBe("https://example.com/legal");
+  it("rejects a generic legal path", () => {
+    expect(extractTosUrl('{"url":"https://example.com/legal"}')).toBeNull();
   });
   it("returns null for text with no ToS URL", () => {
     expect(extractTosUrl("No URLs here at all")).toBeNull();
@@ -463,8 +492,8 @@ describe("extractTosUrl", () => {
     const text = "[https://:::bad/terms] and https://example.com/tos";
     expect(extractTosUrl(text)).toBe("https://example.com/tos");
   });
-  it("handles URL with path segments after keyword", () => {
-    expect(extractTosUrl("https://example.com/legal/en-us")).toBe("https://example.com/legal/en-us");
+  it("rejects a localized legal landing page", () => {
+    expect(extractTosUrl("https://example.com/legal/en-us")).toBeNull();
   });
   it("matches /terms-of-service as a path segment", () => {
     expect(extractTosUrl("https://example.com/terms-of-service")).toBe("https://example.com/terms-of-service");
@@ -473,25 +502,39 @@ describe("extractTosUrl", () => {
     const text = "See https://example.com/legal/restricted and https://example.com/terms for details";
     expect(extractTosUrl(text)).toBe("https://example.com/terms");
   });
-  it("falls back to /legal when no /terms or /tos present", () => {
+  it("rejects a legal privacy policy as a terms link", () => {
     const text = "See https://example.com/legal/privacy for details";
-    expect(extractTosUrl(text)).toBe("https://example.com/legal/privacy");
+    expect(extractTosUrl(text)).toBeNull();
   });
 });
 
 describe("extractTosUrlFromHtml", () => {
+  it("accepts the Terms and Conditions anchor label", () => {
+    expect(extractTosUrlFromHtml('<a href="/legal">Terms &amp; Conditions</a>', "https://example.com")).toBe("https://example.com/legal");
+  });
+  it("retains the finding when the URL exceeds the report limit", () => {
+    const link = "https://example.com/terms?q=" + "x".repeat(2048);
+    const check = checkTosUrl(undefined, link, null, "https://example.com");
+    expect(check).toMatchObject({ status: "partial", data: { url: null, urlOmitted: true } });
+    expect(check.detail).not.toContain(link);
+  });
   const base = "https://example.com";
+  it("reads terms file extensions and explicit anchor text", () => {
+    expect(extractTosUrlFromHtml('<a href=/terms.html>Policy</a>', base)).toBe(base + "/terms.html");
+    expect(extractTosUrlFromHtml('<a href=/legal/1><span>Terms of use</span></a>', base)).toBe(base + "/legal/1");
+  });
+
   it("extracts ToS URL from anchor tag", () => {
     expect(extractTosUrlFromHtml('<a href="https://example.com/terms">Terms</a>', base)).toBe("https://example.com/terms");
   });
-  it("extracts /legal URL from footer-style HTML", () => {
-    expect(extractTosUrlFromHtml('<footer><a href="https://example.com/legal/privacy">Privacy</a></footer>', base)).toBe("https://example.com/legal/privacy");
+  it("ignores a footer privacy link", () => {
+    expect(extractTosUrlFromHtml('<footer><a href="https://example.com/legal/privacy">Privacy</a></footer>', base)).toBeNull();
   });
   it("resolves relative URLs using baseUrl", () => {
     expect(extractTosUrlFromHtml('<a href="/terms">Terms</a>', base)).toBe("https://example.com/terms");
   });
-  it("resolves relative /legal path", () => {
-    expect(extractTosUrlFromHtml('<a href="/legal/en-us">Legal</a>', base)).toBe("https://example.com/legal/en-us");
+  it("requires a terms label for an opaque legal path", () => {
+    expect(extractTosUrlFromHtml('<a href="/legal/en-us">Legal</a>', base)).toBeNull();
   });
   it("returns null when no ToS link in HTML", () => {
     expect(extractTosUrlFromHtml('<a href="https://example.com/about">About</a>', base)).toBeNull();
@@ -503,9 +546,9 @@ describe("extractTosUrlFromHtml", () => {
     const html = '<a href="/legal/privacy">Legal</a><a href="/terms">Terms</a>';
     expect(extractTosUrlFromHtml(html, base)).toBe("https://example.com/terms");
   });
-  it("falls back to /legal when no /terms or /tos present", () => {
+  it("rejects a legal privacy policy as a terms link", () => {
     const html = '<a href="/legal/privacy">Legal</a>';
-    expect(extractTosUrlFromHtml(html, base)).toBe("https://example.com/legal/privacy");
+    expect(extractTosUrlFromHtml(html, base)).toBeNull();
   });
 });
 
@@ -534,6 +577,11 @@ describe("checkTosUrl", () => {
 });
 
 describe("checkContactInfo", () => {
+  it("skips empty contacts and extracts a later mailto address", () => {
+    const body = "Contact:\nExpires: 2099-01-01T00:00:00Z\nContact: mailto:help@example.com";
+    expect(checkContactInfo(undefined, body).data).toEqual({ email: "help@example.com", url: null });
+  });
+
   it("returns pass when spec has contact email", () => {
     expect(checkContactInfo({ info: { contact: { email: "api@example.com" } } }, null).status).toBe("pass");
   });
@@ -548,6 +596,11 @@ describe("checkContactInfo", () => {
 });
 
 describe("checkVersioningSignal", () => {
+  it("detects complete version segments on server URLs and rejects blank headers", () => {
+    expect(checkVersioningSignal({ servers: [{ url: "https://api.example.com/api/v2.1" }] }, {}).status).toBe("pass");
+    expect(checkVersioningSignal(undefined, { "api-version": " " }).status).toBe("fail");
+  });
+
   it("returns pass when path-based versioning found in spec", () => {
     expect(checkVersioningSignal({ paths: { "/v2/users": { get: {} } } }, {}).status).toBe("pass");
   });
@@ -563,14 +616,19 @@ describe("checkVersioningSignal", () => {
 });
 
 describe("checkAgentsJson", () => {
-  beforeEach(() => mockHttpGet.mockReset());
+  beforeEach(() => { mockHttpGet.mockReset(); });
   it("returns pass when agents.json found with valid JSON", async () => {
     mockHttpGet.mockResolvedValue(makeSuccess('{"name":"Test Agent"}', { "content-type": "application/json" }));
     expect((await checkAgentsJson("https://example.com")).status).toBe("pass");
   });
-  it("returns partial when agents.json found but invalid JSON", async () => {
+  it.each(["<html>Home</html>", "[]", "null", "42"])("rejects unrelated response %s", async body => {
+    mockHttpGet.mockResolvedValue(makeSuccess(body));
+    expect((await checkAgentsJson("https://example.com")).status).toBe("fail");
+  });
+
+  it("fails when agents.json contains invalid JSON", async () => {
     mockHttpGet.mockResolvedValue(makeSuccess("not json", { "content-type": "application/json" }));
-    expect((await checkAgentsJson("https://example.com")).status).toBe("partial");
+    expect((await checkAgentsJson("https://example.com")).status).toBe("fail");
   });
   it("returns fail when agents.json not found", async () => {
     mockHttpGet.mockResolvedValue(makeFailure(404));
@@ -589,7 +647,7 @@ describe("context checks under request-budget exhaustion", () => {
     const ctx = makeCtx();
     const check = await checkRateLimitHeaders(ctx);
     expect(check.status).toBe("error");
-    expect(ctx.shared.contextProbeHeaders).toEqual({});
+    expect(check.headers).toEqual({});
   });
 
   it("auth legibility reports error when the probe was denied", async () => {
@@ -632,6 +690,17 @@ describe("protected operation OAuth metadata inventory", () => {
     expect(mockHttpGet.mock.calls.map(([url]) => url)).toEqual([origin + "/api", metadata, serverUrl]);
     for (const [,opts] of mockHttpGet.mock.calls.slice(1)) expect(opts).toMatchObject({ retry: false, maxRedirects: 0 });
   });
+  it.each([issuer + "/.well-known/openid-configuration", origin + "/.well-known/openid-configuration/tenant"])(
+    "accepts issuer-bound OpenID metadata at %s after explicit misses", async oidc => {
+      setup(header);
+      const original = mockHttpGet.getMockImplementation()!;
+      mockHttpGet.mockImplementation(async (url, opts) => {
+        if (url === oidc) return makeSuccess(JSON.stringify(server), { "content-type": "application/json" }, 200, url);
+        if (url === serverUrl || url.includes("openid-configuration")) return makeFailure(404);
+        return original(url, opts);
+      });
+      expect((await checkAuthLegibility(withApiOperation())).data?.oauth).toMatchObject({ verification: "verified", issuer });
+    });
   it.each([metadata, serverUrl])("treats a ranged HTTP 200 metadata document as incomplete", async partial => {
     setup(header);
     const original = mockHttpGet.getMockImplementation()!;
@@ -670,4 +739,31 @@ describe("protected operation OAuth metadata inventory", () => {
     expect((await checkAuthLegibility(makeCtx())).data?.oauth).toBeUndefined();
     expect(mockHttpGet).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("API probe inspection budget", () => {
+  it("marks rate and auth probes unmeasured when selecting an operation exceeds the limit", async () => {
+    mockHttpGet.mockReset();
+    const charge = vi.spyOn(SchemaWorkBudget.prototype, "charge").mockImplementation(() => { throw new SchemaWorkLimit(); });
+    try {
+      const ctx = withApiOperation();
+      expect((await readRateLimits(ctx)).check).toMatchObject({ status: "error", data: { measured: false } });
+      expect(await checkAuthLegibility(ctx)).toMatchObject({ status: "error", data: { measured: false } });
+      expect(mockHttpGet).not.toHaveBeenCalled();
+    } finally {
+      charge.mockRestore();
+    }
+  });
+});
+
+describe("published Terms links", () => {
+  it("skips an overlong hostname and uses the next valid Terms URL", () => {
+    const html = `<a href="https://${"a".repeat(64)}/terms">Terms</a> <a href="/terms">Terms</a>`;
+    expect(extractTosUrlFromHtml(html, "https://example.test")).toBe("https://example.test/terms");
+  });
+});
+
+it("recognizes the documented default in a versioned server URL template", () => {
+  const spec = { servers: [{ url: "/{version}/api", variables: { version: { default: "v2" } } }] };
+  expect(checkVersioningSignal(spec, {})).toMatchObject({ status: "pass", data: { signal: "path", value: "/v2/api" } });
 });

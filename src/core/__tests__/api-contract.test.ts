@@ -19,6 +19,8 @@ vi.mock("ora", () => ({
   default: vi.fn(() => mockSpinner),
 }));
 
+vi.mock("../bridge-session.js", () => import("./fixtures/bridge-session.js"));
+
 // Mock bridge runners
 vi.mock("../../bridges/index.js", () => ({
   runReachabilityBridge: mockRunReachability,

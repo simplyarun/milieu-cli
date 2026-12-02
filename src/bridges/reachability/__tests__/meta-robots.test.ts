@@ -42,13 +42,15 @@ describe("checkMetaRobots", () => {
   it("detects googlebot noindex", () => {
     const html = `<html><head><meta name="googlebot" content="noindex"></head><body></body></html>`;
     const result = checkMetaRobots(html);
-    expect(result.status).toBe("fail");
+    expect(result.status).toBe("partial");
+    expect(result.data?.scopedDirectives).toEqual({ googlebot: ["noindex"] });
   });
 
   it("detects bingbot noindex", () => {
     const html = `<html><head><meta name="bingbot" content="noindex"></head><body></body></html>`;
     const result = checkMetaRobots(html);
-    expect(result.status).toBe("fail");
+    expect(result.status).toBe("partial");
+    expect(result.data?.scopedDirectives).toEqual({ bingbot: ["noindex"] });
   });
 
   it("handles single quotes", () => {
@@ -120,9 +122,9 @@ describe("checkXRobotsTag", () => {
     expect(result.status).toBe("partial");
   });
 
-  it("returns partial for none", () => {
+  it("returns fail for none", () => {
     const result = checkXRobotsTag({ "x-robots-tag": "none" });
-    expect(result.status).toBe("partial");
+    expect(result.status).toBe("fail");
   });
 
   it("returns fail when noindex combined with nofollow (noindex wins)", () => {
@@ -143,4 +145,42 @@ describe("checkXRobotsTag", () => {
     expect(data.directives).toContain("noindex");
     expect(data.directives).toContain("nofollow");
   });
+});
+
+it("reads unquoted meta attributes in an implicit head and ignores inert markup", () => {
+  const inert = '<!-- <meta name=robots content=noindex> --><script>"<meta name=robots content=none>"</script>';
+  expect(checkMetaRobots(inert + '<meta name=robots content=nofollow>').status).toBe("partial");
+});
+
+it("evaluates complete directives only in applicable header scopes", () => {
+  expect(checkXRobotsTag({ "x-robots-tag": "otherbot: noindex, nofollow, googlebot: x-noindex" }).status).toBe("pass");
+  expect(checkMetaRobots('<meta name=robots content=none>').status).toBe("fail");
+});
+
+it("preserves general and targeted directives in meta and HTTP evidence", () => {
+  const meta = '<meta name=robots content=nosnippet><meta name=gptbot content=none><meta name=otherbot content=noindex>';
+  const header = "nosnippet, gptbot: none, otherbot: noindex";
+  for (const check of [checkMetaRobots(meta), checkXRobotsTag({ "x-robots-tag": header })]) {
+    expect(check.status).toBe("partial");
+    expect(check.data).toMatchObject({ directives: ["nosnippet"], scopedDirectives: { gptbot: ["noindex", "nofollow"] } });
+    expect(check.detail).toContain("gptbot: noindex");
+  }
+  expect(checkXRobotsTag({ "x-robots-tag": "googlebot: nofollow, *: noindex" }).status).toBe("fail");
+  expect(checkMetaRobots('<meta name=gptbot content=nofollow><meta name=robots content=noindex>').status).toBe("fail");
+});
+
+it("keeps the date comma inside unavailable_after", () => {
+  const raw = "unavailable_after: Mon, 25 Jun 2029 12:30:00 GMT, googlebot: nosnippet";
+  expect(checkXRobotsTag({ "x-robots-tag": raw }).data).toMatchObject({
+    directives: ["unavailable_after: mon, 25 jun 2029 12:30:00 gmt"], scopedDirectives: { googlebot: ["nosnippet"] },
+  });
+});
+
+it.each(["noai", "noimageai", "nosnippet"])("recognizes the %s directive in both representations", value => {
+  expect(checkMetaRobots('<meta name=robots content=' + value + '>').status).toBe("partial");
+  expect(checkXRobotsTag({ "x-robots-tag": value }).status).toBe("partial");
+});
+
+it("keeps directives for unrecognized dotted agents out of the global policy", () => {
+  expect(checkXRobotsTag({ "x-robots-tag": "custom.bot: noindex" }).status).toBe("pass");
 });

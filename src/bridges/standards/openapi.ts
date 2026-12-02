@@ -1,5 +1,8 @@
-import { load as loadYaml, CORE_SCHEMA } from "js-yaml";
-import type { Check, HttpResponse, HttpSuccess } from "../../core/types.js";
+import { parseReference } from "../../utils/url.js";
+import { mediaType } from "../../utils/http-types.js";
+import { load as loadYaml, CORE_SCHEMA, YAMLException } from "js-yaml";
+import { authDenied, isRecord, missingControl, unmeasured } from "./probe-evidence.js";
+import type { Check, HttpSuccess } from "../../core/types.js";
 import { httpGet } from "../../utils/http-client.js";
 import { collectOperations, type ParsedOpenApiSpec } from "../schema/oas-types.js";
 
@@ -15,7 +18,7 @@ export interface OpenApiResult {
   /** OpenAPI 3.0+ `callbacks` found in any operation */
   hasCallbacks: boolean;
   /** Full parsed spec object when a JSON or YAML spec was read. For Bridge 4/5 consumption. */
-  parsedSpec: unknown | null;
+  parsedSpec: ParsedOpenApiSpec | null;
   /** Query-free URLs actually visited on the way to the parsed document. */
   verifiedDocumentUrls?: string[];
 }
@@ -47,13 +50,13 @@ const SPEC_PATHS = [
 
 /** Doc UI paths -- expect HTML with embedded spec URL */
 const DOC_UI_PATHS = [
-  "/",
   "/swagger-ui.html",
   "/swagger-ui/",
   "/docs",
   "/redoc",
   "/api/docs",
   "/documentation",
+  "/",
 ] as const;
 
 /** All paths combined */
@@ -72,32 +75,83 @@ const YAML_TYPES = new Set([
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Extract the media type portion of a Content-Type header (before ;) */
-function mediaType(headers: Record<string, string>): string {
-  return (headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
-}
-
 function validVersion(specType: string, version: unknown): version is string {
   if (specType === "swagger") return version === "2.0";
   return typeof version === "string" && /^3\.\d+\.\d+(?:-[\w.-]+)?$/.test(version);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function partialBody(response: HttpSuccess): boolean {
   return response.bodyIncomplete === true || response.status === 206 || response.headers["content-range"] !== undefined;
 }
 
+/** Detection's cheap gate, shared with parseYamlSpec so both agree on what claims to be a spec. */
+function specClaim(spec: unknown): { specType: "openapi" | "swagger"; version: string } | null {
+  if (!isRecord(spec)) return null;
+  const specType = "openapi" in spec ? "openapi" : "swagger";
+  const version = spec[specType];
+  return validVersion(specType, version) && (spec.paths === undefined || isRecord(spec.paths)) ? { specType, version } : null;
+}
+
+/** A document that claims to be a spec but is too large or too deeply nested to inspect. */
+const UNINSPECTABLE = Symbol("uninspectable");
+const SPEC_CLAIM = /^["']?(?:openapi["']?[ \t]*:[ \t]*["']?3\.\d+\.\d+(?:-[\w.-]+)?|swagger["']?[ \t]*:[ \t]*(?:["']?2\.0|2))["']?(?=[ \t]*(?:$|#|[,}]))/m;
+
+/** True when following children from `root` returns to one of its own ancestors. */
+function hasCycle(root: unknown): boolean {
+  const ancestors = new Set<object>();
+  const done = new WeakSet<object>();
+  // An explicit stack: alias jumps chain parsed nesting into paths of thousands of objects, deeper than the call stack allows.
+  const stack: [object, unknown[]][] = [];
+  const enter = (value: unknown): boolean => {
+    if (value === null || typeof value !== "object" || done.has(value)) return false;
+    if (ancestors.has(value)) return true;
+    ancestors.add(value);
+    stack.push([value, Object.values(value)]);
+    return false;
+  };
+  if (enter(root)) return true;
+  while (stack.length > 0) {
+    const [node, children] = stack[stack.length - 1];
+    if (children.length > 0) {
+      if (enter(children.pop())) return true;
+    } else {
+      stack.pop();
+      ancestors.delete(node);
+      done.add(node);
+    }
+  }
+  return false;
+}
+
 /** Count shared subtrees on every visit to bound the cost of downstream checks. */
 function parseYamlSpec(body: string): unknown {
   const maxDepth = 100;
-  const spec = loadYaml(body, { schema: CORE_SCHEMA, maxDepth, maxAliases: 64 });
+  let spec: unknown;
+  try {
+    spec = loadYaml(body, { schema: CORE_SCHEMA, maxDepth, maxAliases: 64 });
+  } catch (error) {
+    // js-yaml stops before building a document, so only the raw text can show what it claimed to be.
+    // Best effort: a line-anchored regex cannot see YAML structure, so a nested or quoted look-alike also matches.
+    // Anchored on the reason: the message quotes the lines around the error and other reasons quote tag names, all site-controlled.
+    if (error instanceof YAMLException && /^(?:aliases exceeded maxAliases|nesting exceeded maxDepth) /.test(error.reason) && SPEC_CLAIM.test(body)) {
+      return UNINSPECTABLE;
+    }
+    throw error;
+  }
+  if (isRecord(spec) && !("openapi" in spec) && spec.swagger === 2) spec.swagger = "2.0";
   if (!body.includes("*")) return spec;
-  let remainingNodes = 100_000;
+  const seen = new WeakSet<object>();
+  let visitedNodes = 0;
+  let expandedAlias = false;
   function withinLimits(value: unknown, depth: number): boolean {
-    if (--remainingNodes < 0 || depth > maxDepth) return false;
+    visitedNodes++;
+    if (depth > maxDepth) return false;
+    if (value !== null && typeof value === "object") {
+      expandedAlias ||= seen.has(value);
+      seen.add(value);
+    }
+    // Plain YAML cannot hold more nodes than bytes, so aliases get no more budget than an alias-free body of the same size.
+    if (expandedAlias && visitedNodes > Math.max(100_000, body.length)) return false;
     if (value === null || typeof value !== "object") return true;
     const container = value as Record<string, unknown>;
     for (const key in container) {
@@ -105,10 +159,12 @@ function parseYamlSpec(body: string): unknown {
     }
     return true;
   }
-  return withinLimits(spec, 0) ? spec : null;
+  if (withinLimits(spec, 0)) return spec;
+  // A cycle has no JSON form, so it is not a spec. Other bounds only stop inspection of a claimed spec.
+  return specClaim(spec) && !hasCycle(spec) ? UNINSPECTABLE : null;
 }
 
-function detectSpec(response: HttpSuccess, path: string): OpenApiResult | null {
+function detectSpec(response: HttpSuccess, path: string): OpenApiResult | typeof UNINSPECTABLE | null {
   const ct = mediaType(response.headers);
   if (partialBody(response) || HTML_TYPES.has(ct)) return null;
   const yaml = YAML_TYPES.has(ct) || ct.endsWith("+yaml") || /\.ya?ml$/i.test(path);
@@ -121,11 +177,10 @@ function detectSpec(response: HttpSuccess, path: string): OpenApiResult | null {
     return null;
   }
 
-  if (!isRecord(spec)) return null;
-  const specType = "openapi" in spec ? "openapi" : "swagger";
-  const version = spec[specType];
-  if (!validVersion(specType, version)) return null;
-  if (spec.paths !== undefined && !isRecord(spec.paths)) return null;
+  if (spec === UNINSPECTABLE) return spec;
+  const claim = specClaim(spec);
+  if (!claim || !isRecord(spec)) return null;
+  const { specType, version } = claim;
 
   const document = new URL(response.url);
   const chain = [...response.redirects, response.url].map(raw => new URL(raw));
@@ -152,12 +207,16 @@ function detectSpec(response: HttpSuccess, path: string): OpenApiResult | null {
   };
 }
 
-/** Patterns that extract spec URLs from HTML or JS content */
+/**
+ * Patterns that extract spec URLs from HTML or JS content. A pattern whose scan can fail far from its
+ * start ends with a capture-free alternative that consumes the scanned span: every later start inside
+ * that span would fail the same way, and rescanning it from each start is quadratic in the body size.
+ */
 const SPEC_URL_PATTERNS = [
   // 1. Swagger UI initializer: SwaggerUIBundle({ url: "/openapi.json" })
-  /SwaggerUI(?:Bundle|Standalone)?\s*\(\s*\{[^}]*url\s*:\s*["']([^"']+)["']/g,
+  /SwaggerUI(?:Bundle|Standalone)?\s*\(\s*\{(?:[^}]*url\s*:\s*["']([^"']+)["']|[^}]*)/g,
   // 2. Swagger UI configUrl: SwaggerUIBundle({ configUrl: "/swagger-config" })
-  /SwaggerUI(?:Bundle|Standalone)?\s*\(\s*\{[^}]*configUrl\s*:\s*["']([^"']+)["']/g,
+  /SwaggerUI(?:Bundle|Standalone)?\s*\(\s*\{(?:[^}]*configUrl\s*:\s*["']([^"']+)["']|[^}]*)/g,
   // 3. Swagger UI swaggerUrl (older): swaggerUrl: "/api/swagger.json"
   /swaggerUrl\s*:\s*["']([^"']+)["']/g,
   // 4. ReDoc spec-url attribute: <redoc spec-url="/api/openapi.json">
@@ -169,10 +228,11 @@ const SPEC_URL_PATTERNS = [
   // 7. fetch() call to JSON/YAML (Flasgger pattern): fetch("/spec.json")
   /fetch\(\s*["']([^"']+\.(?:json|yaml))["']\s*\)/g,
   // 8. Unquoted spec URLs in JS (template literals, config strings)
-  /(https?:\/\/[^\s,`"'<>]+(?:openapi|swagger)\.(?:json|yaml))/g,
+  /(https?:\/\/[^\s,`"'<>]+(?:openapi|swagger)\.(?:json|yaml))|https?:\/\/[^\s,`"'<>]*/g,
 ];
 
-const SCRIPT_URL_PATTERNS = [/<script[^<>]+src=["']([^"']*swagger[^"']*\.js)["']/gi];
+// The quoted value runs to the next quote, so testing it for "swagger" once avoids nested backtracking.
+const SCRIPT_URL_PATTERNS = [/<script[^<>]+src=["']((?=[^"']*swagger)[^"']*\.js)["']/gi];
 const MAX_CANDIDATES = 3;
 
 /** Keep only same-origin candidates that might actually be fetched. */
@@ -183,8 +243,9 @@ function collectCandidates(
   const origin = new URL(pageUrl).origin;
   for (const pattern of patterns) {
     for (const match of body.matchAll(pattern)) {
-      const url = URL.parse(match[1], pageUrl);
-      if (url?.origin !== origin || url.username || url.password) continue;
+      if (match[1] === undefined) continue;
+      const url = parseReference(match[1], pageUrl);
+      if (url?.origin !== origin || !["https:", "http:"].includes(url.protocol) || url.username || url.password) continue;
       url.hash = "";
       if (excluded?.has(url.href)) continue;
       candidates.add(url.href);
@@ -215,7 +276,7 @@ function catalogCandidates(response: HttpSuccess, excluded: Set<string>): string
         const type = link.type.split(";")[0].trim().toLowerCase();
         if (type !== "application/json" && !YAML_TYPES.has(type) && !/\+(json|yaml)$/.test(type)) continue;
       }
-      const url = URL.parse(link.href, response.url);
+      const url = parseReference(link.href, response.url);
       if (!url || url.protocol !== catalogUrl.protocol || url.origin !== catalogUrl.origin || url.username || url.password) continue;
       url.hash = "";
       if (excluded.has(url.href)) continue;
@@ -226,7 +287,10 @@ function catalogCandidates(response: HttpSuccess, excluded: Set<string>): string
   return [...candidates];
 }
 
-async function probeSpecCandidates(get: typeof httpGet, urls: string[], timeout?: number, catalogUrl?: string) {
+async function probeSpecCandidates(
+  get: typeof httpGet, detect: (response: HttpSuccess, path: string) => OpenApiResult | null,
+  urls: string[], timeout?: number, catalogUrl?: string,
+) {
   const responses = await Promise.all(urls.map(url =>
     get(url, {
       timeout,
@@ -236,7 +300,7 @@ async function probeSpecCandidates(get: typeof httpGet, urls: string[], timeout?
   ));
   for (const [i, response] of responses.entries()) {
     if (!response.ok) continue;
-    const spec = detectSpec(response, new URL(urls[i]).pathname);
+    const spec = detect(response, new URL(urls[i]).pathname);
     if (spec) {
       if (catalogUrl) {
         const catalog = new URL(catalogUrl);
@@ -253,18 +317,6 @@ async function probeSpecCandidates(get: typeof httpGet, urls: string[], timeout?
   return null;
 }
 
-/** Returns true if response is a 401/403 HTTP error (not bot-protected) */
-function isProtectedResponse(response: HttpResponse): boolean {
-  if (response.ok) return false;
-  const { error } = response;
-  return (
-    error.kind === "http_error" &&
-    error.statusCode !== undefined &&
-    (error.statusCode === 401 || error.statusCode === 403)
-  );
-}
-
-// ---------------------------------------------------------------------------
 // APIs.guru Registry Lookup
 // ---------------------------------------------------------------------------
 
@@ -272,7 +324,7 @@ function isProtectedResponse(response: HttpResponse): boolean {
  * Look up the domain in the APIs.guru public registry.
  *
  * Uses the lightweight provider endpoint (~550 bytes compressed).
- * Returns the swaggerUrl for the preferred API version, or null if not found.
+ * Returns the first advertised HTTP(S) spec URL, null for a miss, or undefined if the registry could not be read.
  *
  * This catches companies like Stripe that publish their OpenAPI spec on GitHub
  * rather than self-hosting it at a standard path on their own domain.
@@ -281,27 +333,29 @@ async function lookupApisGuru(
   get: typeof httpGet,
   domain: string,
   timeout?: number,
-): Promise<string | null> {
+): Promise<string | null | undefined> {
   const result = await get(`https://api.apis.guru/v2/${domain}.json`, {
-    timeout,
+    timeout, retry: false, maxRedirects: 0,
     headers: { Accept: "application/json" },
   });
-  if (!result.ok || partialBody(result)) return null;
+  if (!result.ok) return missingControl(result) ? null : undefined;
+  if (unmeasured(result)) return undefined;
 
   try {
-    const parsed = JSON.parse(result.body);
-    const apis = parsed?.apis;
-    if (!apis || typeof apis !== "object") return null;
-
-    // Take the first API entry (most providers have exactly one)
-    const firstApi = Object.values(apis)[0] as Record<string, unknown> | null;
-    if (!firstApi) return null;
-
-    const specUrl = firstApi.swaggerUrl ?? firstApi.swaggerYamlUrl;
-    return typeof specUrl === "string" ? specUrl : null;
-  } catch {
-    return null;
-  }
+    const parsed: unknown = JSON.parse(result.body);
+    if (!isRecord(parsed) || !isRecord(parsed.apis)) return undefined;
+    const entries = Object.values(parsed.apis);
+    if (!entries.length) return null;
+    for (const api of entries) {
+      if (!isRecord(api)) continue;
+      for (const value of [api.swaggerUrl, api.swaggerYamlUrl]) {
+        if (typeof value !== "string") continue;
+        const url = parseReference(value);
+        if (url && ["https:", "http:"].includes(url.protocol) && !url.username && !url.password) return url.href;
+      }
+    }
+  } catch { /* An unreadable registry response cannot establish absence. */ }
+  return undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -309,8 +363,8 @@ async function lookupApisGuru(
 // ---------------------------------------------------------------------------
 
 /**
- * Probe 24 common OpenAPI / Swagger spec and doc-UI paths in parallel, then try
- * extracting spec URLs from HTML doc pages, and finally detect protected specs.
+ * Inspect common spec and UI paths, same-origin UI/sitemap candidates, and the API catalog.
+ * Check path-specific authentication before consulting the optional external registry.
  *
  * Optionally accepts sitemap-discovered API URLs as additional candidates
  * to probe in Phase 3b (secondary validation).
@@ -318,10 +372,11 @@ async function lookupApisGuru(
  * Returns a Check with id "openapi_spec" and a boolean indicating whether
  * any valid spec was detected (for ctx.shared.openApiDetected).
  */
-export async function checkOpenApi(
+async function discoverSelfHosted(
   baseUrl: string,
   timeout?: number,
   sitemapCandidateUrls: string[] = [],
+  homepage?: HttpSuccess,
 ): Promise<OpenApiResult> {
   const id = "openapi_spec";
   const label = "OpenAPI Spec";
@@ -332,17 +387,24 @@ export async function checkOpenApi(
   let unavailable = false;
   const get: typeof httpGet = async (url, options) => {
     const response = await httpGet(url, options);
-    if (response.ok) unavailable ||= partialBody(response);
-    else if (response.error.kind === "request_budget_exhausted") budgetDenied = true;
-    else {
-      const status = response.error.statusCode;
-      unavailable ||= response.error.kind !== "http_error" || !status ||
-        status === 401 || status === 403 || status === 408 || status === 429 || status >= 500;
-    }
+    if (!response.ok && response.error.kind === "request_budget_exhausted") budgetDenied = true;
+    else unavailable ||= unmeasured(response);
     return response;
   };
+  // A readable spec elsewhere still wins over a candidate too large to inspect.
+  let uninspectable = false;
+  const detect = (response: HttpSuccess, path: string) => {
+    const result = detectSpec(response, path);
+    if (result !== UNINSPECTABLE) return result;
+    uninspectable = true;
+    return null;
+  };
 
-  // Phase 1: Fire all 24 probes in parallel (17 spec paths + 7 doc UI paths)
+  const rootUrl = new URL("/", baseUrl).href;
+  const reusableHomepage = homepage && homepage.status === 200 && !partialBody(homepage) &&
+    !homepage.redirects.length && URL.parse(homepage.url)?.href === rootUrl && HTML_TYPES.has(mediaType(homepage.headers));
+
+  // Fetch the candidate paths concurrently, reusing a complete HTML homepage when available.
   const responses = await Promise.all([
     ...SPEC_PATHS.map((path) =>
       get(new URL(path, baseUrl).href, {
@@ -351,7 +413,7 @@ export async function checkOpenApi(
       }),
     ),
     ...DOC_UI_PATHS.map((path) =>
-      get(new URL(path, baseUrl).href, {
+      path === "/" && reusableHomepage ? homepage : get(new URL(path, baseUrl).href, {
         timeout,
         headers: { Accept: "text/html, */*" },
       }),
@@ -365,7 +427,7 @@ export async function checkOpenApi(
   for (let i = 0; i < specPathResponses.length; i++) {
     const response = specPathResponses[i];
     if (!response.ok) continue;
-    const result = detectSpec(response, SPEC_PATHS[i]);
+    const result = detect(response, SPEC_PATHS[i]);
     if (result) return result;
   }
 
@@ -411,14 +473,14 @@ export async function checkOpenApi(
 
   for (const candidate of sitemapCandidateUrls) {
     if (specCandidates.size >= MAX_CANDIDATES) break;
-    const url = URL.parse(candidate);
-    if (url?.origin !== origin || url.username || url.password) continue;
+    const url = parseReference(candidate);
+    if (url?.origin !== origin || !["https:", "http:"].includes(url.protocol) || url.username || url.password) continue;
     url.hash = "";
     if (!allProbedUrls.has(url.href)) specCandidates.add(url.href);
   }
 
   // Phase 3b: Fetch candidate spec URLs and validate
-  const secondary = await probeSpecCandidates(get, [...specCandidates], timeout);
+  const secondary = await probeSpecCandidates(get, detect, [...specCandidates], timeout);
   if (secondary) return secondary;
 
   // A catalog is a pointer, so only a validated document can earn credit.
@@ -428,21 +490,24 @@ export async function checkOpenApi(
   });
   if (catalog.ok) {
     const excluded = new Set([...allProbedUrls, ...scriptCandidates, ...specCandidates, catalogUrl]);
-    const discovered = await probeSpecCandidates(get, catalogCandidates(catalog, excluded), timeout, catalog.url);
+    const discovered = await probeSpecCandidates(get, detect, catalogCandidates(catalog, excluded), timeout, catalog.url);
     if (discovered) return discovered;
   }
 
   // Phase 4: Check spec-path responses for 401/403 (not bot_protected)
-  for (let i = 0; i < specPathResponses.length; i++) {
-    const response = specPathResponses[i];
-    if (isProtectedResponse(response)) {
+  const protectedIndex = specPathResponses.findIndex(authDenied);
+  if (protectedIndex !== -1) {
+    const control = await get(new URL("milieu-openapi-control" + (SPEC_PATHS[protectedIndex].match(/\.[a-z]+$/)?.[0] ?? ""), new URL(SPEC_PATHS[protectedIndex], baseUrl)).href, {
+      timeout, headers: { Accept: "application/json, application/yaml, */*" },
+    });
+    if (missingControl(control)) {
       return {
         check: {
           id,
           label,
           status: "partial",
           detail: "OpenAPI spec appears to exist but requires authentication",
-          data: { protected: true, path: SPEC_PATHS[i] },
+          data: { protected: true, path: SPEC_PATHS[protectedIndex] },
         },
         detected: true,
         hasWebhooks: false,
@@ -452,37 +517,17 @@ export async function checkOpenApi(
     }
   }
 
-  // Phase 5: APIs.guru public registry lookup
-  // Catches companies like Stripe that publish specs on GitHub rather than
-  // self-hosting at a standard path on their own domain.
-  const domain = new URL(baseUrl).hostname;
-  const specUrl = await lookupApisGuru(get, domain, timeout);
-  if (specUrl) {
-    return {
-      check: {
-        id,
-        label,
-        status: "partial",
-        detail: "OpenAPI spec found via APIs.guru registry (not self-hosted on domain)",
-        data: { specUrl, registry: "apis.guru" },
-        why: "The spec exists but isn't directly discoverable from your domain — AI agents navigating your site won't find it without going through an external registry.",
-      },
-      detected: true,
-      hasWebhooks: false,
-      hasCallbacks: false,
-      parsedSpec: null,
-    };
-  }
-
   // Phase 6: Budget starvation is not evidence of absence — probes that
   // never ran cannot prove the spec is missing.
-  if (budgetDenied || unavailable) {
+  if (uninspectable || budgetDenied || unavailable) {
     return {
       check: {
         id,
         label,
         status: "error",
-        detail: budgetDenied ? "OpenAPI discovery incomplete: scan request budget exhausted"
+        data: { measured: false },
+        detail: uninspectable ? "OpenAPI spec candidate found but too large or too deeply nested to inspect"
+          : budgetDenied ? "OpenAPI discovery incomplete: scan request budget exhausted"
           : "OpenAPI discovery incomplete: one or more sources could not be fully read",
       },
       detected: false,
@@ -499,10 +544,38 @@ export async function checkOpenApi(
       label,
       status: "fail",
       detail: "No OpenAPI spec found",
+      data: { measured: true },
     },
     detected: false,
     hasWebhooks: false,
     hasCallbacks: false,
     parsedSpec: null,
   };
+}
+
+export async function withRegistry(
+  local: OpenApiResult, baseUrl: string, timeout?: number, enabled = true,
+): Promise<OpenApiResult> {
+  if (local.detected) return local;
+  const specUrl = enabled ? await lookupApisGuru(httpGet, new URL(baseUrl).hostname, timeout) : undefined;
+  if (!specUrl) {
+    const registryState = !enabled ? "disabled" : specUrl === null ? "unlisted" : "unavailable";
+    const data = { ...local.check.data, registryState };
+    return { ...local, check: { ...local.check, data } };
+  }
+  return {
+    ...local, detected: true,
+    check: { id: "openapi_spec", label: "OpenAPI Spec", status: "partial",
+      detail: "OpenAPI spec found via APIs.guru registry (not self-hosted on domain)",
+      data: { specUrl, registry: "apis.guru", registryState: "listed" },
+      why: "The registry lists an API description. Publishing a link on the product makes that description discoverable to visiting agents.",
+    },
+  };
+}
+
+export async function checkOpenApi(
+  baseUrl: string, timeout?: number, sitemapCandidateUrls: string[] = [], registryLookup = true, homepage?: HttpSuccess,
+): Promise<OpenApiResult> {
+  const local = await discoverSelfHosted(baseUrl, timeout, sitemapCandidateUrls, homepage);
+  return withRegistry(local, baseUrl, timeout, registryLookup);
 }

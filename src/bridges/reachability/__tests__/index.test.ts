@@ -48,6 +48,7 @@ describe("runReachabilityBridge under request-budget exhaustion", () => {
     const byId = Object.fromEntries(result.checks.map((c) => [c.id, c]));
 
     expect(result.abort).toBeUndefined();
+    expect(result.message).toContain("1 of 11 eligible checks measured");
     expect(byId.http_status.status).toBe("error");
     // Meta robots and X-Robots-Tag cannot be measured without the page —
     // an unmeasured surface must not award free passes.
@@ -131,5 +132,28 @@ describe("robots declarations by purpose", () => {
     const { robots } = await withRobots("User-agent: *\nAllow: /", coverage);
     expect(robots.data?.directiveInventory).toEqual({ coverage: "incomplete" });
     expect(robotsInventoryLines(robots).join(" ")).toContain("complete /robots.txt");
+  });
+});
+
+describe("origin reachability after transient failures", () => {
+  it.each(["https", "http"])("aborts when every %s origin probe fails at transport", async scheme => {
+    const baseUrl = scheme + "://example.com";
+    mockHttpGet.mockImplementation(async (url, opts) =>
+      scheme === "http" && opts?.method === "HEAD" ? makeSuccess(url) :
+        { ok: false, error: { kind: "timeout", message: "Timed out", url } });
+    const result = await runReachabilityBridge({ ...makeCtx(), baseUrl });
+    expect(result).toMatchObject({ abort: true, abortReason: "timeout", score: 0 });
+  });
+
+  it.each(["budget", "challenge", "redirect"] as const)("withholds a transport abort for a %s", async observed => {
+    mockHttpGet.mockImplementation(async url => {
+      if (url.endsWith("/robots.txt")) {
+        if (observed === "budget") return makeBudgetDenied(url);
+        if (observed === "challenge") return { ok: false, error: { kind: "bot_protected", statusCode: 403, message: "Challenge", url } };
+        return { ok: false, error: { kind: "timeout", message: "Timed out after redirect", url: url + "/redirected" } };
+      }
+      return { ok: false, error: { kind: "timeout", message: "Timed out", url } };
+    });
+    expect((await runReachabilityBridge(makeCtx())).abort).toBeUndefined();
   });
 });

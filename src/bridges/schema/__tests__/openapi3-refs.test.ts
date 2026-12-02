@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { runSchemaBridge } from "../index.js";
 import { operationParameters, resolveRequestBody } from "../schema-sources.js";
-import { collectOperations, hasUnreadPathItems, type ParsedOpenApiSpec } from "../oas-types.js";
+import { collectOperations, unreadPathItemCount, type ParsedOpenApiSpec } from "../oas-types.js";
 
 const ref = (path: string) => ({ $ref: path });
 const media = <T>(schema: T) => ({ content: { "application/json": { schema } } });
@@ -41,7 +41,7 @@ describe("OpenAPI 3 reference observations", () => {
     "leaves Schema unmeasured when %s may hide operations, including beside a known path", async pointer => {
       const spec: ParsedOpenApiSpec = { openapi: "3.1.0", components: { pathItems: { Loop: ref("#/components/pathItems/Loop") } },
         paths: { "/known": { get: { operationId: "known" } }, "/items": ref(pointer) } };
-      expect(hasUnreadPathItems(spec)).toBe(true);
+      expect(unreadPathItemCount(spec)).toBeGreaterThan(0);
       expect(collectOperations(spec)).toHaveLength(1);
       const result = await evaluateSpec(spec);
       expect(result).toMatchObject({ status: "not_evaluated", score: null, scoreLabel: null, checks: [] });

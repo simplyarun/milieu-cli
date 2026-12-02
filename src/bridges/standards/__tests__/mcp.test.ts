@@ -16,7 +16,7 @@ const tool = (name: string) => ({ name, inputSchema: { type: "object" } });
 const inspect = (result: HttpResponse, page?: string, index?: string) => checkMcpEndpoint(origin, 100, page, index, result);
 
 describe("MCP declaration inspection", () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => { vi.clearAllMocks(); });
   it("uses the existing well-known request and identity", async () => {
     vi.mocked(httpGet).mockResolvedValue(missing);
     const { check } = await checkMcpEndpoint(origin, 100);

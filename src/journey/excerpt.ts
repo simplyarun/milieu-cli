@@ -23,6 +23,14 @@ export function containsRoute(text: string, path: string, begin = 0, end = text.
   return false;
 }
 
+// Reject fragments inside alphabetic words. Han and kana text can put the next
+// word directly against the excerpt, without a space or punctuation.
+function joinsWord(left: string, right: string): boolean {
+  const word = /[\p{L}\p{N}_]/u;
+  const unspaced = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+  return word.test(left) && word.test(right) && !unspaced.test(left) && !unspaced.test(right);
+}
+
 function matchedSpan(text: string, excerpt: string, path: string, visibleEnd: number): string | undefined {
   if (!excerpt) return undefined;
   for (
@@ -33,8 +41,10 @@ function matchedSpan(text: string, excerpt: string, path: string, visibleEnd: nu
     // Check the delimiter against the full normalized text, including a lookahead
     // after a clipped observation. Only span characters actually shown can match.
     // Do not find a verb inside a different word (e.g. FORGET /catalog).
-    if (at > 0 && /[\p{L}\p{N}_]/u.test(excerpt[0]) && /[\p{L}\p{N}_]/u.test(text[at - 1])) continue;
-    if (containsRoute(text, path, at, at + excerpt.length)) return text.slice(at, at + excerpt.length);
+    if (at > 0 && joinsWord(text[at - 1], excerpt[0])) continue;
+    const end = at + excerpt.length;
+    if (end < text.length && joinsWord(excerpt.at(-1)!, text[end])) continue;
+    if (containsRoute(text, path, at, end)) return text.slice(at, at + excerpt.length);
   }
   return undefined;
 }

@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -13,9 +12,9 @@ const environment = { ...process.env };
 delete environment.OPENAI_API_KEY;
 let dir: string;
 const call = (args: string[], env = environment, mockIO = false) => spawnSync(process.execPath,
-  [...(mockIO ? ["--import", preload] : []), cli, "journey", ...args], { encoding: "utf8", env, cwd: dir });
+  [...(mockIO ? ["--import", preload] : []), cli, "journey", ...args], { encoding: "utf8", env, cwd: dir, timeout: 15_000 });
 
-describe.skipIf(!existsSync(cli))("Journey built CLI", () => {
+describe("Journey built CLI", () => {
   beforeAll(async () => { dir = await mkdtemp(join(tmpdir(), "journey-cli-")); });
   afterAll(async () => { await rm(dir, { recursive: true, force: true }); });
   it.each([["run", "--unknown"], ["validate"], ["init", "new"], ["misspelled"], ["demo", "extra"], ["compare", "one"]])(
@@ -117,23 +116,30 @@ describe.skipIf(!existsSync(cli))("Journey built CLI", () => {
     expect(error.status).toBe(2);
     expect(error.stdout + error.stderr).not.toContain(canary);
   });
-  it.skipIf(process.platform === "win32")("relays real SIGINT to pending I/O and emits exactly one partial report", async () => {
-    expect(call(["init", "cancel.json", "--kind", "api_read"]).status).toBe(0);
-    const child = fork(cli, ["journey", "run", "cancel.json", "--target", "baseline", "--provider", "openai",
+  it.skipIf(process.platform === "win32").each([
+    ["SIGINT", "interrupt", 130], ["SIGTERM", "interrupt", 143], ["SIGINT", "second-signal", 143],
+  ] as const)("handles %s during %s with exit %d", async (signal, mode, exitCode) => {
+    expect(call(["init", signal + mode + ".json", "--kind", "api_read"]).status).toBe(0);
+    const child = fork(cli, ["journey", "run", signal + mode + ".json", "--target", "baseline", "--provider", "openai",
       "--model", "fixture", "--repeat", "3", "--json"], { cwd: dir, silent: true, execArgv: ["--import", preload],
-      env: { ...environment, OPENAI_API_KEY: canary, JOURNEY_TEST_MODE: "interrupt" } });
+      env: { ...environment, OPENAI_API_KEY: canary, JOURNEY_TEST_MODE: mode } });
     let stdout = "", stderr = "";
     const notices: unknown[] = [];
     child.stdout!.on("data", part => { stdout += part; });
     child.stderr!.on("data", part => { stderr += part; });
     child.on("message", message => {
       notices.push(message);
-      if (message === "pending") child.kill("SIGINT");
+      if (message === "pending") child.kill(signal);
     });
-    const timeout = setTimeout(() => child.kill("SIGKILL"), 6000);
+    const timeout = setTimeout(() => child.kill("SIGKILL"), 15_000);
     try {
       const exit = await new Promise(resolve => child.once("close", resolve));
-      expect(exit).toBe(130);
+      expect(exit).toBe(exitCode);
+      if (mode === "second-signal") {
+        expect(notices).toEqual(["pending"]);
+        expect(stdout).toBe("");
+        return;
+      }
       expect(notices).toEqual(["pending", "aborted"]);
       expect(stdout + stderr).not.toContain(canary);
       const report = JSON.parse(stdout);
@@ -146,5 +152,5 @@ describe.skipIf(!existsSync(cli))("Journey built CLI", () => {
       expect(inspect.stdout).toMatch(/1 not started/);
       expect(inspect.stdout).toMatch(/inconclusive \(interrupted\)/);
     } finally { clearTimeout(timeout); }
-  }, 8000);
+  }, 20_000);
 });

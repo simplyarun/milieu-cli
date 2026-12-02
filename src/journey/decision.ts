@@ -1,13 +1,13 @@
 import type { Disposition } from "./case.js";
 
-export interface Decision {
-  action: "open_link" | "get_api" | "finish";
-  linkId: string | null;
-  path: string | null;
-  disposition: Disposition | null;
-  answer: string | null;
-  evidenceIds: string[];
-}
+type Navigation = { disposition: null; answer: null; evidenceIds: string[] };
+export type FinishDecision = {
+  action: "finish"; linkId: null; path: null; disposition: Disposition; answer: string | null; evidenceIds: string[];
+};
+export type Decision =
+  | (Navigation & { action: "open_link"; linkId: string; path: null })
+  | (Navigation & { action: "get_api"; linkId: null; path: string })
+  | FinishDecision;
 const actions = ["open_link", "get_api", "finish"];
 const dispositions = ["answer", "clarify", "stop"];
 export const decisionSchema = {
@@ -123,7 +123,7 @@ export function parseDecision(value: unknown): Decision | DecisionIssue {
         answer !== null
       )
         return "OPEN_LINK_FIELDS";
-      break;
+      return { action, linkId, path, disposition, answer, evidenceIds };
     case "get_api":
       if (
         typeof path !== "string" ||
@@ -134,18 +134,17 @@ export function parseDecision(value: unknown): Decision | DecisionIssue {
         answer !== null
       )
         return "GET_API_FIELDS";
-      break;
+      return { action, linkId, path, disposition, answer, evidenceIds };
     case "finish":
-      if (linkId !== null || path !== null || !dispositions.includes(disposition as string))
+      if (linkId !== null || path !== null || (disposition !== "answer" && disposition !== "clarify" && disposition !== "stop"))
         return "FINISH_FIELDS";
       if (
         (answer !== null && (typeof answer !== "string" || answer.length > 512)) ||
         (disposition !== "answer" && answer !== null)
       )
         return "FINISH_ANSWER";
-      break;
+      return { action, linkId, path, disposition, answer, evidenceIds };
     default:
       return "UNKNOWN_ACTION";
   }
-  return obj as unknown as Decision;
 }

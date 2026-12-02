@@ -56,8 +56,8 @@ describe("checkSdkReferences", () => {
     expect(result.data?.registries).toContain("NuGet");
   });
 
-  it("returns pass with Maven when search.maven.org found", () => {
-    const html = "See https://search.maven.org for Java libs";
+  it("returns pass with Maven when a Maven artifact URL is found", () => {
+    const html = "See https://mvnrepository.com/artifact/org.example/client for Java libs";
     const result = checkSdkReferences(sources(html));
     expect(result.status).toBe("pass");
     expect(result.data?.registries).toContain("Maven");
@@ -200,3 +200,7 @@ describe("checkSdkReferences", () => {
     expect(checkSdkReferences(sources("npm install command-only")).data?.packageLinks).toEqual([]);
   });
 });
+
+it.each(["Go get started", "https://other.test/npmjs.com/package/test", '<script src="https://unpkg.com/ui"></script>'])(
+  "does not infer a published SDK from %s", content => expect(checkSdkReferences(sources(content)).status).toBe("fail"),
+);

@@ -1,3 +1,5 @@
+import { parseReference } from "../../utils/url.js";
+import { isRecord as record } from "./probe-evidence.js";
 import type { Check, HttpResponse } from "../../core/types.js";
 import { httpGet } from "../../utils/http-client.js";
 
@@ -47,9 +49,7 @@ function scanForMcpSignals(body: string): string[] {
 }
 
 type Fields = Record<string, unknown>;
-function record(value: unknown): value is Fields {
-  return !!value && typeof value === "object" && !Array.isArray(value);
-}
+export const MCP_PATH = "/.well-known/mcp.json";
 function text(value: unknown): value is string {
   return typeof value === "string" && !!value.trim();
 }
@@ -58,7 +58,7 @@ function validServer(value: unknown): boolean {
   if (text(value.command)) return (value.type === undefined || value.type === "stdio") &&
     (value.args === undefined || (Array.isArray(value.args) && value.args.every(text)));
   if (value.type !== undefined && !["http", "sse", "streamable-http"].includes(String(value.type))) return false;
-  const url = text(value.url) ? URL.parse(value.url) : null;
+  const url = text(value.url) ? parseReference(value.url) : null;
   return !!url && ["https:", "http:"].includes(url.protocol);
 }
 function readDeclaration(body: string) {
@@ -72,7 +72,7 @@ function readDeclaration(body: string) {
   const tools = Array.isArray(value.tools) ? value.tools.filter((tool): tool is Fields & { name: string } =>
     record(tool) && text(tool.name) && record(tool.inputSchema) && tool.inputSchema.type === "object") : [];
   const resources = Array.isArray(value.resources) && value.resources.some(resource =>
-    record(resource) && text(resource.name) && text(resource.uri) && URL.canParse(resource.uri));
+    record(resource) && text(resource.name) && text(resource.uri) && parseReference(resource.uri) !== null);
   const prompts = Array.isArray(value.prompts) && value.prompts.some(prompt => record(prompt) && text(prompt.name));
   if (!(serverCard || servers || tools.length || resources || prompts)) return;
   // Classify explicitly named actions conservatively. A transport or generic tool has no proven purpose.
@@ -85,16 +85,7 @@ function readDeclaration(body: string) {
   };
 }
 
-/** The scored observation is a declaration at the checked path. No protocol session is initiated. */
-export async function checkMcpEndpoint(
-  baseUrl: string, timeout?: number, pageBody?: string, llmsTxtBody?: string, endpointResponse?: HttpResponse,
-): Promise<McpResult> {
-  const requestedUrl = new URL("/.well-known/mcp.json", baseUrl).href;
-  const result = endpointResponse ?? await httpGet(requestedUrl, { timeout, headers: { Accept: "application/json" } });
-  const references = [
-    { source: "homepage", signals: scanForMcpSignals(pageBody ?? "") },
-    { source: "llms.txt", signals: scanForMcpSignals(llmsTxtBody ?? "") },
-  ].filter(reference => reference.signals.length);
+function classifyProbe(result: HttpResponse, requestedUrl: string) {
   const statusCode = result.ok ? result.status : result.response?.status ?? result.error.statusCode;
   const destination = URL.parse(result.ok ? result.url : result.error.url);
   const finalUrl = destination && ["https:", "http:"].includes(destination.protocol)
@@ -104,8 +95,22 @@ export async function checkMcpEndpoint(
     !result.bodyIncomplete && result.headers["content-range"] === undefined;
   const declaration = complete ? readDeclaration(result.body) : undefined;
   const absent = attributable && finalUrl === requestedUrl && !destination?.search && !result.ok && result.error.kind === "http_error" && (statusCode === 404 || statusCode === 410);
-  const probeState = declaration ? "declared" : complete ? "unrecognized" : absent ? "absent" : "unmeasured";
+  const probeState: "declared" | "unrecognized" | "absent" | "unmeasured" = declaration ? "declared" : complete ? "unrecognized" : absent ? "absent" : "unmeasured";
   const reason = !attributable ? "response outside the scanned origin" : result.ok ? "incomplete response" : result.error.kind;
+  return { statusCode, finalUrl, declaration, probeState, reason };
+}
+
+/** The scored observation is a declaration at the checked path. No protocol session is initiated. */
+export async function checkMcpEndpoint(
+  baseUrl: string, timeout?: number, pageBody?: string, llmsTxtBody?: string, endpointResponse?: HttpResponse,
+): Promise<McpResult> {
+  const requestedUrl = new URL(MCP_PATH, baseUrl).href;
+  const result = endpointResponse ?? await httpGet(requestedUrl, { timeout, headers: { Accept: "application/json" } });
+  const references = [
+    { source: "homepage", signals: scanForMcpSignals(pageBody ?? "") },
+    { source: "llms.txt", signals: scanForMcpSignals(llmsTxtBody ?? "") },
+  ].filter(reference => reference.signals.length);
+  const { statusCode, finalUrl, declaration, probeState, reason } = classifyProbe(result, requestedUrl);
   const details = {
     declared: "MCP declaration advertised (" + declaration?.kind + ")",
     unrecognized: "No recognized MCP declaration at /.well-known/mcp.json",

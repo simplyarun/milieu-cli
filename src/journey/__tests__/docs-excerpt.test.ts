@@ -97,13 +97,13 @@ async function catalog(
   pages: ProductResponse[],
   decisions: unknown[] = [visit, get, finishRead("a1-e3")],
   expected = standard,
-  redact?: (s: string) => string,
+  credential?: string,
 ) {
   const c = caseTemplate("api_read") as ApiCase;
   c.expect.requiredDocsExcerpt = expected;
   let turn = 0,
     reads = 0;
-  const model: ModelBackend = { ...fixtureBackend(), redact, decide: async () => decisions[turn++] };
+  const model: ModelBackend = { ...fixtureBackend(), credentialForRedaction: () => credential, decide: async () => decisions[turn++] };
   return validateRunReport(
     await runJourney(c, {
       mode: "scripted",
@@ -139,6 +139,21 @@ describe("actor-visible instruction evidence", () => {
       evidenceIds: ["a1-e2", "a1-e3"],
     });
     expect(r.control?.verdict).toBe("pass");
+  });
+  it("requires a word boundary at the end of the required instruction", async () => {
+    const report = await catalog([page("GET /v1/items returns products")], undefined, "GET /v1/items returns product");
+    expect(assertion(report)).toMatchObject({ verdict: "fail", code: "DOCS_EXCERPT_MISSING" });
+  });
+  it("accepts Chinese and Japanese instructions embedded in running text", async () => {
+    for (const [excerpt, continuation] of [["GET /v1/items 读取", "商品"], ["GET /v1/items 商品", "を取得"]]) {
+      const report = await catalog([page(excerpt + continuation)], undefined, excerpt);
+      expect(assertion(report)).toMatchObject({ verdict: "pass", observed: excerpt });
+    }
+  });
+  it("rejects excerpts too large for any observation", () => {
+    const c = caseTemplate("api_read") as ApiCase;
+    c.expect.requiredDocsExcerpt = standard + " " + "é".repeat(budgets.observationBytes / 2);
+    expect(() => parseCase(c)).toThrow("observation budget");
   });
   it("stores a normalized matched span, digest and both evidence IDs", async () => {
     const long = "Café " + "x".repeat(320) + " " + standard;
@@ -178,18 +193,14 @@ describe("actor-visible instruction evidence", () => {
       verdict: "inconclusive",
       code: "REDACTED_EVIDENCE",
     });
-    const removed = await catalog([page("private-canary " + standard)], undefined, standard, (text) =>
-      text.replace("private-canary " + standard, "[redacted]"),
-    );
+    const removed = await catalog([page("private-canary " + standard)], undefined, standard, "private-canary " + standard);
     expect(assertion(removed)).toMatchObject({
       coverage: "redacted",
       observed: { missing: true },
       verdict: "inconclusive",
     });
     expect(JSON.stringify(removed)).not.toContain("private-canary");
-    const unrelated = await catalog([page("private-canary. " + standard)], undefined, standard, (text) =>
-      text.replace("private-canary", "[redacted]"),
-    );
+    const unrelated = await catalog([page("private-canary. " + standard)], undefined, standard, "private-canary");
     expect(assertion(unrelated).verdict).toBe("pass");
   });
   it("accepts a valid second read only when it precedes the assessed API request", async () => {
@@ -203,7 +214,7 @@ describe("actor-visible instruction evidence", () => {
     expect(assertion(late)).toMatchObject({ coverage: "not-read", evidenceIds: ["a1-e2"] });
   });
   it("preserves uncertainty from an unsuccessful eligible read alongside a complete miss", async () => {
-    const unavailable = { ...page(""), status: null, code: "TARGET_TIMEOUT" };
+    const unavailable: ProductResponse = { ...page(""), status: null, code: "TARGET_TIMEOUT" };
     const r = await catalog([page("No instruction."), unavailable], [visit, visit, get, finishRead("a1-e4")]);
     expect(assertion(r)).toMatchObject({
       coverage: "unavailable",

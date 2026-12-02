@@ -94,7 +94,7 @@ describe("checkGraphql", () => {
     expect(opts.body).toContain("__schema");
     expect(opts.headers).toMatchObject({
       "Content-Type": "application/json",
-      Accept: "application/json",
+      Accept: expect.stringContaining("application/graphql-response+json"),
     });
   });
 
@@ -137,6 +137,23 @@ describe("checkGraphql", () => {
     expect(result.detected).toBe(true);
     expect(result.check.data?.introspectionEnabled).toBe(false);
     expect(result.check.detail).toContain("introspection disabled");
+  });
+
+  it("recognizes a GraphQL introspection error returned with HTTP 400", async () => {
+    mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce({
+      ok: false, error: { kind: "http_error", message: "HTTP 400", statusCode: 400, url: "https://example.com/graphql" },
+      response: { status: 400, headers: {}, body: makeIntrospectionDisabledResponse() },
+    });
+    expect((await checkGraphql("https://example.com")).check).toMatchObject({ status: "partial", data: { introspectionEnabled: false } });
+  });
+
+  it("leaves a blanket auth barrier and incomplete probes unmeasured", async () => {
+    mockHttpGet.mockResolvedValue(make401());
+    expect(await checkGraphql("https://example.com")).toMatchObject({ detected: false, check: { status: "error" } });
+    mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce({
+      ok: false, error: { kind: "timeout", message: "deadline", url: "https://example.com/graphql" },
+    });
+    expect((await checkGraphql("https://example.com")).check.status).toBe("error");
   });
 
   it("returns partial when endpoint returns 401", async () => {
@@ -260,4 +277,9 @@ describe("checkGraphql under request-budget exhaustion", () => {
     expect(result.check.detail).toContain("budget");
     expect(result.detected).toBe(false);
   });
+});
+
+it("ignores a site-wide gate that exempts the well-known directory", async () => {
+  mockHttpGet.mockImplementation(async url => new URL(url).pathname.startsWith("/.well-known/") ? make404() : make401());
+  expect(await checkGraphql("https://example.com")).toMatchObject({ detected: false, check: { status: "error" } });
 });

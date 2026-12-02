@@ -34,7 +34,7 @@ describe("checkSecurityTxt", () => {
   });
 
   it("returns pass with body when Contact field is present", async () => {
-    const body = "Contact: mailto:security@example.com\nExpires: 2027-01-01T00:00:00.000Z";
+    const body = "Contact: mailto:security@example.com\nExpires: 2099-01-01T00:00:00.000Z";
     mockHttpGet.mockResolvedValue(makeSuccess(body));
     const result = await checkSecurityTxt("https://example.com");
     expect(result.check.id).toBe("security_txt");
@@ -45,7 +45,7 @@ describe("checkSecurityTxt", () => {
   });
 
   it("returns partial with body when present but no Contact field", async () => {
-    const body = "Expires: 2027-01-01T00:00:00.000Z\nPolicy: https://example.com/policy";
+    const body = "Expires: 2099-01-01T00:00:00.000Z\nPolicy: https://example.com/policy";
     mockHttpGet.mockResolvedValue(makeSuccess(body));
     const result = await checkSecurityTxt("https://example.com");
     expect(result.check.status).toBe("partial");
@@ -69,15 +69,28 @@ describe("checkSecurityTxt", () => {
   });
 
   it("detects Contact field case-insensitively", async () => {
-    mockHttpGet.mockResolvedValue(makeSuccess("contact: mailto:test@example.com"));
+    mockHttpGet.mockResolvedValue(makeSuccess("contact: mailto:test@example.com\nExpires: 2099-01-01T00:00:00Z"));
     const { check } = await checkSecurityTxt("https://example.com");
     expect(check.status).toBe("pass");
   });
 
   it("detects Contact field on non-first line", async () => {
-    mockHttpGet.mockResolvedValue(makeSuccess("# Comment\nExpires: 2027-01-01\nContact: mailto:test@example.com"));
+    mockHttpGet.mockResolvedValue(makeSuccess("# Comment\nExpires: 2099-01-01T00:00:00Z\nContact: mailto:test@example.com"));
     const { check } = await checkSecurityTxt("https://example.com");
     expect(check.status).toBe("pass");
+  });
+
+  it.each(["", "Expires: 2000-01-01T00:00:00Z", "Expires: 2099-01-01T00:00:00Z\nExpires: 2099-01-01T00:00:00Z"])(
+    "requires one unexpired timestamp alongside Contact", async expires => {
+      mockHttpGet.mockResolvedValue(makeSuccess("Contact: mailto:test@example.com\n" + expires));
+      expect((await checkSecurityTxt("https://example.com")).check.status).toBe("partial");
+    });
+
+  it("rejects a catch-all JSON page and leaves transient errors unmeasured", async () => {
+    mockHttpGet.mockResolvedValue(makeSuccess('{"status":"ok"}', undefined, { "content-type": "application/json" }));
+    expect((await checkSecurityTxt("https://example.com")).check.status).toBe("fail");
+    mockHttpGet.mockResolvedValue({ ok: false, error: { kind: "timeout", message: "deadline", url: "https://example.com" } });
+    expect((await checkSecurityTxt("https://example.com")).check.status).toBe("error");
   });
 
   it("returns fail with null body when response is HTML (soft 404)", async () => {

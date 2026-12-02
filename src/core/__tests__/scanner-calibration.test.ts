@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 
@@ -10,11 +9,11 @@ type Measurement = {
 };
 
 // Like the packaging tests, this exercises the compiled public entry point after the CI build.
-describe.skipIf(!existsSync(new URL("../../../dist/index.js", import.meta.url)))("labeled scanner replay", () => {
+describe("labeled scanner replay", () => {
   let rows: Measurement[];
   beforeAll(() => {
     const output = execFileSync(process.execPath,
-      ["--permission", "--allow-fs-read=*", "scripts/calibration/run.ts", "."], { cwd: root, encoding: "utf8" });
+      ["--permission", "--allow-worker", "--allow-fs-read=*", "scripts/calibration/run.ts", "."], { cwd: root, encoding: "utf8" });
     rows = JSON.parse(output).results;
   }, 45_000);
 

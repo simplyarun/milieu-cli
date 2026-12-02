@@ -37,6 +37,33 @@ describe('matched offline comparisons', () => {
       expect(trap).not.toHaveBeenCalled();
     } finally { trap.mockRestore(); }
   });
+  it('flags a new control regression when another assertion already failed', async () => {
+    const c = caseTemplate('api_read');
+    const failing = await runJourney(c, { mode: 'scripted', target: 'baseline', repeat: 1, backend: fixtureBackend(),
+      transport: () => async (url, signal) => url.pathname === '/v1/items' ?
+        { status: 200, body: Buffer.from('{"items":[]}'), mediaType: 'application/json' } :
+        fixtureTransport(c.kind, 'working')(url, signal) });
+    expect(compareRuns(failing, apiFail, true)).toMatchObject({ exitCode: 1, report: { controlChange: 'regression' } });
+    expect(compareRuns(apiFail, failing, true)).toMatchObject({ exitCode: 0, report: { controlChange: 'changed-failure' } });
+  });
+  it('rejects a v1 actor response whose pointer verdict contradicts its observation', () => {
+    const r = structuredClone(apiFail);
+    r.schemaVersion = 1;
+    if ('requiredDocsExcerptDigest' in r.requirements) delete r.requirements.requiredDocsExcerptDigest;
+    r.attempts[0].assertions = r.attempts[0].assertions.filter(a => a.id !== 'api.docs_excerpt');
+    const pointer = r.attempts[0].assertions.find(a => a.id === 'items-array')!;
+    pointer.observed = pointer.expected;
+    expect(() => validateRunReport(r)).toThrow('pointer verdict');
+  });
+  it('requires matching passage and answer digests for grounded reports', () => {
+    for (const id of ['docs.passage', 'docs.value']) {
+      const report = structuredClone(grounded);
+      const assertion = report.attempts[0].assertions.find(a => a.id === id)!;
+      assertion.observed = assertion.expected = 'Another value';
+      if (id === 'docs.value') report.attempts[0].answer = 'Another value';
+      expect(() => validateRunReport(report)).toThrow('digest');
+    }
+  });
   it('reports behavioral decline separately from an independent passing control', () => {
     const candidate = { ...apiFail, control: apiPass.control };
     const { report, exitCode } = compareRuns(apiPass, candidate, true);

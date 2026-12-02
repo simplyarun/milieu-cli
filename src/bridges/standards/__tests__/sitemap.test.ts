@@ -3,15 +3,14 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { HttpSuccess, HttpFailure } from "../../../core/types.js";
 
 vi.mock("../../../utils/http-client.js", () => ({
-  httpGet: vi.fn(),
   httpGetBytes: vi.fn(),
 }));
 
 import { checkSitemap } from "../sitemap.js";
-import { httpGet, httpGetBytes, type HttpBytesSuccess } from "../../../utils/http-client.js";
+import { httpGetBytes, type HttpBytesSuccess } from "../../../utils/http-client.js";
 
-const mockHttpGet = vi.mocked(httpGet);
-const mockHttpGetBytes = vi.mocked(httpGetBytes);
+const mockHttpGet = vi.fn<(url: string, options?: { timeout?: number }) => Promise<HttpSuccess | HttpFailure>>();
+const mockHttpGetBytes = vi.fn<(url: string) => Promise<HttpBytesSuccess | HttpFailure>>();
 
 // --- Helpers ---
 
@@ -64,8 +63,77 @@ describe("checkSitemap", () => {
   beforeEach(() => {
     mockHttpGet.mockReset();
     mockHttpGetBytes.mockReset();
+    vi.mocked(httpGetBytes).mockImplementation(async (url, options) => {
+      if (url.endsWith(".gz")) return mockHttpGetBytes(url);
+      const result = await mockHttpGet(url, options);
+      return result.ok ? { ...result, body: new TextEncoder().encode(result.body) } : result;
+    });
   });
 
+  describe("XML namespaces", () => {
+    const SM = "http://www.sitemaps.org/schemas/sitemap/0.9";
+    const urlsFor = async (xml: string) => {
+      mockHttpGet.mockResolvedValue(make404());
+      mockHttpGetBytes.mockResolvedValue(make404());
+      mockHttpGet.mockResolvedValueOnce(makeSuccess(xml));
+      return checkSitemap("https://example.com", []);
+    };
+
+    it("ignores image:loc in a Yoast-style image sitemap", async () => {
+      const pages = Array.from({ length: 10 }, (_, i) =>
+        `<url><loc>https://example.com/p${i}</loc><image:image><image:loc>https://cdn.example.net/i${i}.jpg</image:loc></image:image></url>`).join("");
+      const xml = `<?xml version="1.0"?><urlset xmlns="${SM}" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">${pages}</urlset>`;
+      const result = await urlsFor(xml);
+      expect(result.urls).toHaveLength(10);
+      expect(result.check.detail).toContain("10 URLs");
+      expect(result.check.data).toMatchObject({ ignoredCrossOrigin: 0 });
+    });
+
+    it("reads sm:-prefixed urlset and sitemapindex bound at the root", async () => {
+      const set = await urlsFor(`<sm:urlset xmlns:sm="${SM}"><sm:url><sm:loc>https://example.com/a</sm:loc></sm:url></sm:urlset>`);
+      expect(set.urls).toEqual(["https://example.com/a"]);
+      const index = `<sm:sitemapindex xmlns:sm="${SM}"><sm:sitemap><sm:loc>https://example.com/c.xml</sm:loc></sm:sitemap></sm:sitemapindex>`;
+      mockHttpGet.mockImplementation(async (url) => url.endsWith("/sitemap.xml") ? makeSuccess(index)
+        : url.endsWith("/c.xml") ? makeSuccess(`<x:urlset xmlns:x="${SM}"><x:url><x:loc>https://example.com/child</x:loc></x:url></x:urlset>`) : make404());
+      expect((await checkSitemap("https://example.com", [])).urls).toEqual(["https://example.com/child"]);
+    });
+
+    it("ignores a prefix other than the root's, even in a prefixed sitemap", async () => {
+      const xml = `<urlset xmlns="${SM}" xmlns:x="urn:other"><url><loc>https://example.com/a</loc><x:loc>https://example.com/no</x:loc></url></urlset>`;
+      expect((await urlsFor(xml)).urls).toEqual(["https://example.com/a"]);
+      const other = `<sm:urlset xmlns:sm="${SM}" xmlns:image="urn:other"><sm:url><sm:loc>https://example.com/b</sm:loc><image:loc>https://example.com/no</image:loc></sm:url></sm:urlset>`;
+      expect((await urlsFor(other)).urls).toEqual(["https://example.com/b"]);
+    });
+
+    it.each([
+      ["https variant", "https://www.sitemaps.org/schemas/sitemap/0.9"],
+      ["trailing slash", "http://www.sitemaps.org/schemas/sitemap/0.9/"],
+      ["no www", "http://sitemaps.org/schemas/sitemap/0.9"],
+      ["legacy Google", "http://www.google.com/schemas/sitemap/0.84"],
+      ["empty", ""],
+    ])("still reads unprefixed loc under a %s default namespace", async (_name, ns) => {
+      const xml = `<urlset xmlns="${ns}"><url><loc>https://example.com/a</loc></url><url><loc>https://example.com/b</loc></url></urlset>`;
+      expect((await urlsFor(xml)).urls).toEqual(["https://example.com/a", "https://example.com/b"]);
+    });
+
+    it("treats prefix case-insensitively when matching the root binding", async () => {
+      const xml = `<sm:urlset xmlns:SM="${SM}" xmlns:image="urn:other"><sm:url><SM:loc>https://example.com/a</SM:loc><image:loc>https://example.com/no</image:loc></sm:url></sm:urlset>`;
+      expect((await urlsFor(xml)).urls).toEqual(["https://example.com/a"]);
+      const upper = `<SM:urlset xmlns:SM="${SM}"><SM:url><sm:loc>https://example.com/b</sm:loc></SM:url></SM:urlset>`;
+      expect((await urlsFor(upper)).urls).toEqual(["https://example.com/b"]);
+    });
+
+    it("allows whitespace before > in loc tags", async () => {
+      expect((await urlsFor(`<urlset xmlns="${SM}"><url><loc\n>https://example.com/a</loc ></url></urlset>`)).urls).toEqual(["https://example.com/a"]);
+      expect((await urlsFor(`<sm:urlset xmlns:sm="${SM}"><sm:url><sm:loc >https://example.com/b</sm:loc\t></sm:url></sm:urlset>`)).urls).toEqual(["https://example.com/b"]);
+    });
+
+    it("still reads a sitemap with no namespace declarations", async () => {
+      const xml = "<urlset><url><loc>https://example.com/a</loc></url><url><loc>https://example.com/b</loc></url></urlset>";
+      expect((await urlsFor(xml)).urls).toEqual(["https://example.com/a", "https://example.com/b"]);
+    });
+
+  });
   it("returns Check with id 'sitemap' and label 'XML Sitemap'", async () => {
     mockHttpGet.mockResolvedValue(make404());
     mockHttpGetBytes.mockResolvedValue(make404());
@@ -135,6 +203,13 @@ describe("checkSitemap", () => {
       "https://other-site.com/sitemap.xml",
     ]);
     expect(mockHttpGet).toHaveBeenCalledTimes(2); // only default non-.gz paths
+  });
+
+  it("reads namespaced locations, character references and CDATA in gzip bytes at a plain XML URL", async () => {
+    const xml = `<sm:urlset><sm:url><sm:loc><![CDATA[https://example.com/docs?x=1&y=2]]></sm:loc></sm:url>
+      <!-- <sm:loc>https://example.com/ignored</sm:loc> --><sm:url><sm:loc>https://example.com/a&#x2f;b&amp;c</sm:loc></sm:url></sm:urlset>`;
+    vi.mocked(httpGetBytes).mockImplementation(async url => url.endsWith("/map.xml") ? makeBytesSuccess(gzipSync(xml)) : make404());
+    expect((await checkSitemap("https://example.com", ["/map.xml"])).urls).toEqual(["https://example.com/docs?x=1&y=2", "https://example.com/a/b&c"]);
   });
 
   it("returns pass with URL count for valid sitemap", async () => {
@@ -248,7 +323,8 @@ describe("checkSitemap", () => {
       makeSuccess(makeSitemap(["https://example.com/page"])),
     );
 
-    await checkSitemap("https://example.com", []);
+    const result = await checkSitemap("https://example.com", []);
+    expect(result.check.data).toMatchObject({ childSitemapsTotal: 5, childSitemapsFetched: 3, truncated: true });
     // 2 initial non-.gz probes + 3 child fetches = 5 via httpGet
     // 1 .gz probe via fetch
     expect(mockHttpGet).toHaveBeenCalledTimes(5);
@@ -387,7 +463,7 @@ describe("checkSitemap", () => {
     mockHttpGetBytes.mockResolvedValue(makeBytesSuccess(bomb));
 
     const result = await checkSitemap("https://example.com", []);
-    expect(result.check.status).toBe("fail");
+    expect(result.check.status).toBe("error");
     expect(result.urls).toHaveLength(0);
   });
 
@@ -398,7 +474,7 @@ describe("checkSitemap", () => {
     );
 
     const result = await checkSitemap("https://example.com", []);
-    expect(result.check.status).toBe("fail");
+    expect(result.check.status).toBe("error");
   });
 
   it("fails safely when the compressed .gz body exceeds the download cap", async () => {
@@ -409,7 +485,7 @@ describe("checkSitemap", () => {
     });
 
     const result = await checkSitemap("https://example.com", []);
-    expect(result.check.status).toBe("fail");
+    expect(result.check.status).toBe("error");
   });
 
   // --- Improved diagnostic messages ---

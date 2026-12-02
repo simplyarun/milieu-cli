@@ -66,21 +66,6 @@ function setupAllPass(devDocsPages: ContentSource[] = []): void {
   );
 }
 
-function setupAllFail(): void {
-  vi.mocked(checkApiPresence).mockReturnValue(
-    makeCheck("fail", "api_presence"),
-  );
-  vi.mocked(checkDeveloperDocs).mockResolvedValue(
-    makeDevDocsResult("fail"),
-  );
-  vi.mocked(checkSdkReferences).mockReturnValue(
-    makeCheck("fail", "sdk_references"),
-  );
-  vi.mocked(checkWebhookSupport).mockReturnValue(
-    makeCheck("fail", "webhook_support"),
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -132,6 +117,7 @@ describe("runSeparationBridge", () => {
       expect.any(Array),
       expect.any(Object),
       expect.any(Boolean),
+      expect.any(String),
     );
   });
 
@@ -148,14 +134,15 @@ describe("runSeparationBridge", () => {
     // checkApiPresence: 2nd arg is ContentSource[], 4th is graphqlDetected
     expect(checkApiPresence).toHaveBeenCalledWith(
       expect.anything(),
-      expectedSources,
+      expectedSources.map(source => expect.objectContaining(source)),
       expect.any(Object),
       expect.any(Boolean),
+      expect.any(String),
     );
     // checkSdkReferences: 1st arg is ContentSource[]
-    expect(checkSdkReferences).toHaveBeenCalledWith(expectedSources, expect.any(Object));
+    expect(checkSdkReferences).toHaveBeenCalledWith(expectedSources.map(source => expect.objectContaining(source)), expect.any(Object));
     // checkWebhookSupport: 1st arg is ContentSource[], 2nd is options
-    expect(checkWebhookSupport).toHaveBeenCalledWith(expectedSources, expect.objectContaining({
+    expect(checkWebhookSupport).toHaveBeenCalledWith(expectedSources.map(source => expect.objectContaining(source)), expect.objectContaining({
       pageHeaders: expect.any(Object),
     }));
   });
@@ -183,6 +170,7 @@ describe("runSeparationBridge", () => {
       expect.any(Array),
       headers,
       expect.any(Boolean),
+      expect.any(String),
     );
   });
 
@@ -237,6 +225,7 @@ describe("runSeparationBridge", () => {
       expect.any(Array),
       {},
       expect.any(Boolean),
+      expect.any(String),
     );
   });
 
@@ -249,6 +238,7 @@ describe("runSeparationBridge", () => {
       expect.any(Array),
       expect.any(Object),
       expect.any(Boolean),
+      expect.any(String),
     );
   });
 
@@ -280,13 +270,14 @@ describe("runSeparationBridge", () => {
       { content: "docs content", source: "/docs" },
     ];
 
-    expect(checkSdkReferences).toHaveBeenCalledWith(expectedSources, expect.any(Object));
-    expect(checkWebhookSupport).toHaveBeenCalledWith(expectedSources, expect.any(Object));
+    expect(checkSdkReferences).toHaveBeenCalledWith(expectedSources.map(source => expect.objectContaining(source)), expect.any(Object));
+    expect(checkWebhookSupport).toHaveBeenCalledWith(expectedSources.map(source => expect.objectContaining(source)), expect.any(Object));
     expect(checkApiPresence).toHaveBeenCalledWith(
       expect.anything(),
-      expectedSources,
+      expectedSources.map(source => expect.objectContaining(source)),
       expect.any(Object),
       expect.any(Boolean),
+      expect.any(String),
     );
   });
 
@@ -301,7 +292,7 @@ describe("runSeparationBridge", () => {
       { content: "<html>homepage</html>", source: "homepage" },
     ];
 
-    expect(checkSdkReferences).toHaveBeenCalledWith(expectedSources, expect.any(Object));
+    expect(checkSdkReferences).toHaveBeenCalledWith(expectedSources.map(source => expect.objectContaining(source)), expect.any(Object));
   });
 
   it("passes OpenAPI webhook flags and pageHeaders to checkWebhookSupport", async () => {
@@ -338,13 +329,35 @@ describe("runSeparationBridge", () => {
     );
   });
 
-  it("stores devDocsBodies in ctx.shared", async () => {
-    const devPages: ContentSource[] = [
-      { content: "docs body", source: "/docs" },
-    ];
-    setupAllPass(devPages);
-    const ctx = makeCtx();
-    await runSeparationBridge(ctx);
-    expect(ctx.shared.devDocsBodies).toEqual(devPages);
+  it("reports missing signals as unmeasured only when the homepage or a delivered docs page was not read in full", async () => {
+    const page = { ok: true as const, url: "https://example.com/", status: 200, headers: {}, body: "<p>Home</p>", redirects: [], durationMs: 1 };
+    const denied = { requestedUrl: "https://example.com/api/docs", response: { ok: false as const, error: {
+      kind: "http_error" as const, statusCode: 403, message: "HTTP 403 Forbidden", url: "https://example.com/api/docs" } } };
+    const truncated = { requestedUrl: "https://example.com/docs", response: { ...page, url: "https://example.com/docs", body: "", bodyIncomplete: true as const } };
+    const statuses = async (shared: ScanContext["shared"], docs: NonNullable<DeveloperDocsResult["routeSources"]>["docs"] = []) => {
+      vi.mocked(checkApiPresence).mockReturnValue(makeCheck("fail", "api_presence"));
+      vi.mocked(checkDeveloperDocs).mockResolvedValue({ check: { ...makeCheck("fail", "developer_docs"),
+        data: { fetchesComplete: !docs.length } }, pages: [], routeSources: { homeLinks: [], docs } });
+      vi.mocked(checkSdkReferences).mockReturnValue(makeCheck("fail", "sdk_references"));
+      vi.mocked(checkWebhookSupport).mockReturnValue(makeCheck("pass", "webhook_support"));
+      return (await runSeparationBridge(makeCtx({ shared }))).checks.map(check => [check.status, check.detail]);
+    };
+    const complete = { pageBody: page.body, pageResponse: page };
+    const unread = "One or more sources for this check could not be fully inspected.";
+    expect(await statuses(complete)).toEqual([
+      ["fail", undefined], ["fail", undefined], ["fail", undefined], ["pass", undefined]]);
+    // A denied docs probe delivers no content, so it cannot hide a signal the complete homepage lacks.
+    expect(await statuses(complete, [denied])).toEqual([
+      ["fail", undefined], ["fail", undefined], ["fail", undefined], ["pass", undefined]]);
+    expect(await statuses({})).toEqual([
+      ["error", unread], ["fail", undefined], ["error", unread], ["pass", undefined]]);
+    expect(await statuses(complete, [{ ...denied, response: { ok: false, error: { ...denied.response.error, kind: "body_too_large" } } }])).toEqual([
+      ["error", unread], ["fail", undefined], ["error", unread], ["pass", undefined]]);
+    expect(await statuses(complete, [denied, truncated])).toEqual([
+      ["error", unread], ["fail", undefined], ["error", unread], ["pass", undefined]]);
+    expect(await statuses({ pageBody: "", pageResponse: { ...page, body: "", bodyIncomplete: true }, pageOverHtmlLimit: true })).toEqual([
+      ["error", "Homepage markup exceeds the parser's inspection limit"], ["fail", undefined],
+      ["error", "Homepage markup exceeds the parser's inspection limit"], ["pass", undefined]]);
   });
+
 });

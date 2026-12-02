@@ -1,15 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-// Mock ora - create a mock spinner object
-const mockSpinner = {
-  start: vi.fn().mockReturnThis(),
-  stop: vi.fn(),
-  fail: vi.fn(),
-  text: "",
-};
-vi.mock("ora", () => ({
-  default: vi.fn(() => mockSpinner),
-}));
+vi.mock("../bridge-session.js", () => import("./fixtures/bridge-session.js"));
 
 // Mock bridge runners
 vi.mock("../../bridges/index.js", () => ({
@@ -51,9 +42,9 @@ vi.mock("../../utils/index.js", () => ({
   extractDomain: vi.fn(() => "example.com"),
 }));
 
+import { AnalysisLimitError } from "../../utils/analysis-worker.js";
 import { scan } from "../scan.js";
 import { normalizeUrl } from "../../utils/index.js";
-import ora from "ora";
 import {
   runReachabilityBridge,
   runStandardsBridge,
@@ -132,11 +123,9 @@ const mockBridge1Abort: BridgeResult = {
 describe("scan", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockSpinner.text = "";
-    mockSpinner.start.mockReturnThis();
   });
 
-  it("runs bridges sequentially and returns correct overall score", async () => {
+  it("runs the bridge pipeline and averages scored bridges", async () => {
     vi.mocked(runReachabilityBridge).mockResolvedValue(mockBridge1Normal);
     vi.mocked(runStandardsBridge).mockResolvedValue(mockBridge2Normal);
     vi.mocked(runSeparationBridge).mockResolvedValue(mockBridge3Normal);
@@ -184,16 +173,57 @@ describe("scan", () => {
     expect(result.overallScoreLabel).toBe("partial");
   });
 
-  it("starts spinner and stops on success", async () => {
-    vi.mocked(runReachabilityBridge).mockResolvedValue(mockBridge1Normal);
+  it("records measured and eligible checks on evaluated bridges without changing scores", async () => {
+    const bridge1: BridgeResult = { ...mockBridge1Normal, score: 100, checks: [
+      { id: "https", label: "HTTPS available", status: "pass" },
+      { id: "http_status", label: "HTTP status", status: "error" },
+      { id: "crawler_policy_gptbot", label: "GPTBot", status: "error", data: { policy: "skip" } },
+    ] };
+    vi.mocked(runReachabilityBridge).mockResolvedValue(bridge1);
     vi.mocked(runStandardsBridge).mockResolvedValue(mockBridge2Normal);
     vi.mocked(runSeparationBridge).mockResolvedValue(mockBridge3Normal);
 
-    await scan("https://example.com");
+    const result = await scan("https://example.com");
+    assertOk(result);
 
-    expect(mockSpinner.start).toHaveBeenCalledOnce();
-    expect(mockSpinner.stop).toHaveBeenCalledOnce();
-    expect(mockSpinner.fail).not.toHaveBeenCalled();
+    expect(result.bridges.map(b => b.measurement)).toEqual([
+      { measured: 1, eligible: 2 }, { measured: 2, eligible: 2 }, { measured: 4, eligible: 4 },
+      { measured: 0, eligible: 0 }, { measured: 0, eligible: 0 },
+    ]);
+    expect(result.bridges[0].score).toBe(100);
+    expect(result.incomplete).toBe(false);
+
+    vi.mocked(runReachabilityBridge).mockResolvedValueOnce(mockBridge1Abort);
+    const aborted = await scan("https://example.com");
+    assertOk(aborted);
+    expect(aborted.bridges[0].measurement).toEqual({ measured: 1, eligible: 1 });
+    expect(aborted.bridges.slice(1).every(b => b.measurement === undefined)).toBe(true);
+  });
+
+  it("reports completed scan stages to the caller", async () => {
+    const onProgress = vi.fn();
+    await scan("https://example.com", { onProgress });
+    expect(onProgress).toHaveBeenCalledWith("Bridges 4 and 5: Schema and Context");
+  });
+
+  it.each([
+    ["throws", () => { throw new Error("observer failed"); }],
+    ["rejects", () => Promise.reject(new Error("observer failed"))],
+  ])("completes the scan when the progress callback %s", async (_, onProgress) => {
+    vi.mocked(runReachabilityBridge).mockResolvedValue(mockBridge1Normal);
+    vi.mocked(runStandardsBridge).mockResolvedValue(mockBridge2Normal);
+    vi.mocked(runSeparationBridge).mockResolvedValue(mockBridge3Normal);
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      const outcome = await scan("https://example.com", { onProgress: onProgress as () => void });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      assertOk(outcome);
+      expect(outcome.bridges[4].status).toBe("evaluated");
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
   });
 
   it("returns a scan_failed outcome (never throws) when a bridge rejects", async () => {
@@ -207,8 +237,6 @@ describe("scan", () => {
       expect(outcome.error.kind).toBe("scan_failed");
       expect(outcome.error.message).toContain("connection refused");
     }
-    expect(mockSpinner.fail).toHaveBeenCalledWith("Scan failed");
-    expect(mockSpinner.stop).not.toHaveBeenCalled();
   });
 
   it("returns an invalid_url outcome for an unparseable URL", async () => {
@@ -225,33 +253,47 @@ describe("scan", () => {
   it.each([{ timeout: 0 }, { timeout: 2 ** 31 }, { maxRequests: NaN }, { maxConcurrency: 0.5 }])(
     "rejects invalid scan options before starting requests: %o", async options => {
       const outcome = await scan("example.com", options);
-      expect(outcome).toMatchObject({ ok: false, error: { kind: "scan_failed" } });
+      expect(outcome).toMatchObject({ ok: false, error: { kind: "invalid_options" } });
       expect(runReachabilityBridge).not.toHaveBeenCalled();
     },
   );
 
-  it("passes isSilent to ora when options.silent is true", async () => {
-    vi.mocked(runReachabilityBridge).mockResolvedValue(mockBridge1Normal);
-    vi.mocked(runStandardsBridge).mockResolvedValue(mockBridge2Normal);
-    vi.mocked(runSeparationBridge).mockResolvedValue(mockBridge3Normal);
-
-    await scan("https://example.com", { silent: true });
-
-    expect(vi.mocked(ora)).toHaveBeenCalledWith(
-      expect.objectContaining({ isSilent: true }),
-    );
+  it("stops before DNS when the caller already cancelled", async () => {
+    const result = await scan("https://example.com", { signal: AbortSignal.abort() });
+    expect(result).toMatchObject({ ok: false, error: { kind: "scan_cancelled" } });
+    expect(runReachabilityBridge).not.toHaveBeenCalled();
   });
 
-  it("passes isSilent false by default", async () => {
+  it("honors an overall deadline during the first bridge", async () => {
+    vi.mocked(runReachabilityBridge).mockImplementationOnce(async ctx => {
+      await new Promise<void>(resolve => ctx.options.signal!.addEventListener("abort", () => resolve(), { once: true }));
+      return mockBridge1Normal;
+    });
+    const result = await scan("https://example.com", { deadlineMs: 15 });
+    expect(result).toMatchObject({ ok: false, error: { kind: "scan_cancelled", message: "Scan deadline exceeded" } });
+    expect(runStandardsBridge).not.toHaveBeenCalled();
+  });
+
+  it("preserves the report when the first bridge hits its analysis limit", async () => {
+    vi.mocked(runReachabilityBridge).mockRejectedValueOnce(new AnalysisLimitError("Analysis heap limit exceeded"));
+    const result = await scan("https://example.com");
+    assertOk(result);
+    expect(result.bridges[0]).toMatchObject({ status: "not_evaluated", score: null, message: "Analysis heap limit exceeded" });
+    expect(result.bridges.slice(1).every(b => b.status === "not_evaluated")).toBe(true);
+    expect(result.incomplete).toBe(false);
+    expect(runStandardsBridge).not.toHaveBeenCalled();
+  });
+
+  it("preserves completed bridges if one parallel bridge throws", async () => {
     vi.mocked(runReachabilityBridge).mockResolvedValue(mockBridge1Normal);
     vi.mocked(runStandardsBridge).mockResolvedValue(mockBridge2Normal);
     vi.mocked(runSeparationBridge).mockResolvedValue(mockBridge3Normal);
-
-    await scan("https://example.com");
-
-    expect(vi.mocked(ora)).toHaveBeenCalledWith(
-      expect.objectContaining({ isSilent: false }),
-    );
+    vi.mocked(runSchemaBridge).mockRejectedValueOnce(new Error("schema unavailable"));
+    const result = await scan("https://example.com");
+    assertOk(result);
+    expect(result.bridges[0]).toEqual(mockBridge1Normal);
+    expect(result.bridges[3]).toMatchObject({ status: "not_evaluated", score: null, message: "schema unavailable" });
+    expect(result.bridges[4].status).toBe("evaluated");
   });
 });
 
@@ -269,14 +311,14 @@ describe("scan incomplete flag", () => {
     assertOk(result);
 
     expect(result.incomplete).toBe(false);
-    expect(result.requestContext).toEqual({ timeoutMs: 10_000, maxConcurrency: 8, maxRequests: 150, started: 0, denied: 0 });
+    expect(result.requestContext).toEqual({ registryLookup: true, timeoutMs: 10_000, maxConcurrency: 8, maxRequests: 150, started: 0, denied: 0 });
     expect(result.scannedOrigin).toBe("https://example.com");
   });
 });
 
 // Real http-client, mocked DNS: lets a bridge mock consume the scan budget.
 vi.mock("../../utils/ssrf.js", () => ({
-  validateDns: vi.fn(async () => ({ safe: true, ip: "93.184.216.34" })),
+  validateDns: vi.fn(async () => ({ safe: true, addresses: ["93.184.216.34"] })),
 }));
 import { httpGet } from "../../utils/http-client.js";
 
@@ -299,7 +341,7 @@ describe("scan incomplete flag under budget exhaustion", () => {
     assertOk(result);
 
     expect(result.incomplete).toBe(true);
-    expect(result.requestContext).toEqual({ timeoutMs: 8400, maxConcurrency: 2, maxRequests: 1, started: 1, denied: 1 });
+    expect(result.requestContext).toEqual({ registryLookup: true, timeoutMs: 8400, maxConcurrency: 2, maxRequests: 1, started: 1, denied: 1 });
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
   });
 });

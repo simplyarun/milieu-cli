@@ -1,4 +1,5 @@
-import { resolvePathItem } from "./schema-sources.js";
+import { isRecord } from "../../utils/record.js";
+import { resolvePathItem, type SchemaWorkBudget } from "./schema-sources.js";
 
 export interface OasParameter {
   $ref?: string;
@@ -58,6 +59,7 @@ export interface OasSchemaObject {
 }
 
 export interface ParsedOpenApiSpec {
+  servers?: unknown;
   swagger?: string;
   openapi?: string;
   basePath?: string;
@@ -114,9 +116,11 @@ function apiPath(path: string): boolean {
   return path.startsWith("/") && !path.startsWith("//") && !path.includes("\\");
 }
 
-export function hasUnreadPathItems(spec: ParsedOpenApiSpec | undefined): boolean {
-  return Object.entries(spec?.paths ?? {}).some(([path, item]) =>
-    apiPath(path) && item?.$ref !== undefined && !resolvePathItem(spec, path));
+export function unreadPathItemCount(spec: ParsedOpenApiSpec | undefined, budget?: SchemaWorkBudget): number {
+  const paths = Object.entries(spec?.paths ?? {});
+  budget?.charge(paths.length);
+  return paths.filter(([path, item]) =>
+    apiPath(path) && item?.$ref !== undefined && !resolvePathItem(spec, path, budget)).length;
 }
 
 /**
@@ -125,12 +129,13 @@ export function hasUnreadPathItems(spec: ParsedOpenApiSpec | undefined): boolean
  */
 export function collectOperations(
   spec: ParsedOpenApiSpec | undefined,
+  budget?: SchemaWorkBudget,
 ): Array<[string, string, OasOperation]> {
   if (!spec?.paths) return [];
   const ops: Array<[string, string, OasOperation]> = [];
   for (const path of Object.keys(spec.paths)) {
     if (!apiPath(path)) continue;
-    const pathItem = resolvePathItem(spec, path);
+    const pathItem = resolvePathItem(spec, path, budget);
     if (!pathItem) continue;
     for (const method of HTTP_METHODS) {
       const op = pathItem[method];
@@ -140,6 +145,17 @@ export function collectOperations(
     }
   }
   return ops;
+}
+
+/** Expand an OpenAPI server template using its published variable defaults. */
+export function openApiServerUrl(server: unknown): string | null {
+  if (!isRecord(server) || typeof server.url !== "string" || server.url.length > 8192) return null;
+  const variables = isRecord(server.variables) ? server.variables : {};
+  const raw = server.url.replace(/\{([^{}]+)\}/g, (token: string, name: string) => {
+    const variable = Object.hasOwn(variables, name) ? variables[name] : undefined;
+    return isRecord(variable) && typeof variable.default === "string" && variable.default.length <= 255 ? variable.default : token;
+  });
+  return raw && raw.length <= 8192 && !/[{}]/.test(raw) ? raw : null;
 }
 
 /** The base path of a Swagger server when it can be sampled on the scan origin. */

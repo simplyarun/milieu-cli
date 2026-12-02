@@ -57,7 +57,7 @@ describe("provider setup and isolated wire requests", () => {
     ]);
     expect(JSON.stringify(fetcher.mock.calls)).not.toContain(canary);
     expect(JSON.parse(fetcher.mock.calls[1][1]?.body as string)).toMatchObject({
-      stream: false, format: decisionSchema, model: "tiny:latest", options: { num_predict: 1024 },
+      stream: false, format: decisionSchema, model: "tiny:latest", options: { num_predict: 1024, num_ctx: 33792, temperature: 0, seed: 0 },
     });
     fetcher.mockResolvedValueOnce(tags());
     await expect(createProvider("ollama", "absent", signal, fetcher)).rejects.toMatchObject({ code: "MODEL_NOT_INSTALLED" });

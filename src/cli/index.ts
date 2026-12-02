@@ -1,11 +1,13 @@
 #!/usr/bin/env node
+import ora from "ora";
 import { Command, CommanderError } from "commander";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { scan } from "../core/scan.js";
 import { compareReports } from "../core/diff.js";
 import { validateScanOptions } from "../core/scan-options.js";
-import type { ScanFailure } from "../core/types.js";
+import type { CliErrorKind } from "../core/types.js";
 import { getVersion } from "../core/version.js";
 import { addJourney } from "./journey-commands.js";
 import { readReport } from "./read-report.js";
@@ -13,7 +15,9 @@ import { formatReportDiff } from "../render/format-diff.js";
 import { formatScanOutput } from "../render/format-scan.js";
 import { terminalText } from "../render/terminal-text.js";
 
-function writeFailure(error: ScanFailure["error"] | { kind: "diff_failed"; message: string }, jsonMode: boolean): void {
+export type { CliErrorKind } from "../core/types.js";
+
+function writeFailure(error: { kind: CliErrorKind; message: string }, jsonMode: boolean): void {
   if (jsonMode) {
     process.stdout.write(reportJson({ ok: false, error, version: getVersion() }) + "\n");
   } else {
@@ -30,9 +34,9 @@ function reportJson(value: unknown, pretty = false): string {
       "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"));
 }
 
-function numericFlag(value: unknown): number | undefined {
+function numericFlag(value: unknown, decimal = false): number | undefined {
   if (value === undefined) return undefined;
-  return typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
+  return typeof value === "string" && (decimal ? /^\d+(?:\.\d+)?$/ : /^\d+$/).test(value) ? Number(value) : NaN;
 }
 
 export function buildProgram(): Command {
@@ -50,12 +54,15 @@ export function buildProgram(): Command {
     .option("--json", "Output result as JSON")
     .option("--pretty", "Pretty-print JSON output (use with --json)")
     .option("--timeout <ms>", "Per-request timeout in milliseconds", "10000")
+    .option("--deadline <ms>", "Overall scan time limit in milliseconds")
+    .option("--no-registry-lookup", "Skip the external APIs.guru hostname lookup")
     .option("--max-concurrency <n>", "Maximum simultaneous outbound requests (default: 8)")
     .option("--max-requests <n>", "Maximum request attempts for the whole scan, counting redirects and retries (default: 150)")
     .option("--threshold <score>", "Exit non-zero if overall score is below this threshold (0 to 100)")
     .option("--require-complete", "Exit non-zero if the request budget ran out, a bridge was skipped, or a check errored")
     .option("--verbose", "Show individual check details")
     .option("--explain-all", "Show explanations on all checks, not just failures (use with --verbose)")
+    .option("--no-color", "Disable colored terminal output")
     .option("--quiet", "Suppress terminal output")
     .action(
       async (
@@ -66,21 +73,37 @@ export function buildProgram(): Command {
         const quiet = Boolean(opts.quiet);
         const verbose = Boolean(opts.verbose);
         const explainAll = Boolean(opts.explainAll);
-        const threshold = numericFlag(opts.threshold);
+        if ((opts.pretty && !jsonMode) || (explainAll && !verbose)) {
+          return writeFailure({ kind: "usage_error", message: opts.pretty && !jsonMode
+            ? "--pretty requires --json" : "--explain-all requires --verbose" }, jsonMode);
+        }
+        const threshold = numericFlag(opts.threshold, true);
         const options = {
           timeout: numericFlag(opts.timeout),
+          deadlineMs: numericFlag(opts.deadline),
+          registryLookup: opts.registryLookup !== false,
           verbose,
           silent: jsonMode || quiet,
           maxConcurrency: numericFlag(opts.maxConcurrency),
           maxRequests: numericFlag(opts.maxRequests),
         };
         const optionError = validateScanOptions(options);
-        if (optionError) return writeFailure({ kind: "scan_failed", message: optionError }, jsonMode);
+        if (optionError) {
+          const message = optionError.replace(/^timeout/, "--timeout").replace(/^deadlineMs/, "--deadline")
+            .replace(/^maxConcurrency/, "--max-concurrency").replace(/^maxRequests/, "--max-requests");
+          return writeFailure({ kind: "invalid_options", message }, jsonMode);
+        }
         if (threshold !== undefined && (!Number.isFinite(threshold) || threshold < 0 || threshold > 100)) {
-          return writeFailure({ kind: "scan_failed", message: "--threshold requires a number between 0 and 100" }, jsonMode);
+          return writeFailure({ kind: "invalid_options", message: "--threshold requires a number between 0 and 100" }, jsonMode);
         }
 
-        const outcome = await scan(url, options);
+        const spinner = jsonMode || quiet || !process.stderr.isTTY ? undefined : ora({ text: "Scanning...", ...(opts.color === false && { color: false }) }).start();
+        let outcome;
+        try {
+          outcome = await scan(url, { ...options, onProgress: spinner ? stage => { spinner.text = stage; } : undefined });
+        } finally {
+          spinner?.stop();
+        }
         if (!outcome.ok) {
           return writeFailure(outcome.error, jsonMode);
         }
@@ -90,9 +113,14 @@ export function buildProgram(): Command {
         if (jsonMode) {
           process.stdout.write(reportJson(result, Boolean(opts.pretty)) + "\n");
         } else if (!quiet) {
-          console.log(formatScanOutput(result, verbose, explainAll));
+          const output = formatScanOutput(result, verbose, explainAll);
+          console.log(opts.color === false ? stripVTControlCharacters(output) : output);
         }
 
+        if (result.bridges[0].abort) {
+          process.exitCode = 1;
+          if (!jsonMode && !quiet) process.stderr.write("Target unreachable: " + terminalText(result.bridges[0].abortReason ?? "unknown") + "\n");
+        }
         if (threshold !== undefined && result.overallScore < threshold) {
           process.exitCode = 1;
         }
@@ -126,6 +154,7 @@ export function buildProgram(): Command {
       }
     });
 
+  for (const command of [program, ...program.commands]) command.configureOutput({ outputError: () => {} }).exitOverride();
   addJourney(program);
   return program;
 }
@@ -141,10 +170,16 @@ if (entry === fileURLToPath(import.meta.url)) {
   try {
     await buildProgram().parseAsync(process.argv);
   } catch (error) {
-    if (!(error instanceof CommanderError) || process.argv[2] !== "journey") throw error;
+    if (!(error instanceof CommanderError)) throw error;
     if (error.exitCode !== 0) {
-      const { writeJourneyError } = await import("../journey/cli.js");
-      writeJourneyError("INVALID_ARGUMENT", error.message, process.argv.slice(3).includes("--json"));
+      if (process.argv[2] !== "journey") {
+        // Commander already wrote the usage text for a bare `milieu` or `milieu help <unknown command>`.
+        if (error.code === "commander.help") process.exitCode = error.exitCode;
+        else writeFailure({ kind: "usage_error", message: error.message.replace(/^error: /, "").replace(/\n/g, " ") }, process.argv.slice(2).includes("--json"));
+      } else {
+        const { writeJourneyError } = await import("../journey/cli.js");
+        writeJourneyError("INVALID_ARGUMENT", error.message, process.argv.slice(3).includes("--json"));
+      }
     }
   }
 }

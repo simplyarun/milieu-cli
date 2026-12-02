@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
+import type { ParsedOpenApiSpec } from "../oas-types.js";
 import { runSchemaBridge } from "../index.js";
 
 const origin = "https://example.com";
 function evaluate(spec: unknown) {
-  return runSchemaBridge({ url: origin, domain: "example.com", baseUrl: origin, options: {}, shared: { openApiDetected: true, openApiSpec: spec } });
+  return runSchemaBridge({ url: origin, domain: "example.com", baseUrl: origin, options: {}, shared: { openApiDetected: true, openApiSpec: spec as ParsedOpenApiSpec } });
 }
 
 describe("Swagger 2.0 Schema observations", () => {

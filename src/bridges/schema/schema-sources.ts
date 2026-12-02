@@ -1,7 +1,18 @@
+import { isRecord } from "../../utils/record.js";
 import type { OasOperation, OasParameter, OasPathItem, OasRequestBody, OasResponse, OasSchema, OasSchemaObject, ParsedOpenApiSpec } from "./oas-types.js";
 
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+/** One budget per inspection. Shared references count again each time their contents are traversed. */
+export class SchemaWorkBudget {
+  constructor(private remaining = 2_000_000) {}
+
+  charge(units = 1): void {
+    this.remaining -= units;
+    if (this.remaining < 0) throw new SchemaWorkLimit();
+  }
+}
+
+export class SchemaWorkLimit extends Error {
+  constructor() { super("OpenAPI inspection exceeded its work limit"); }
 }
 
 function supportsJsonSchema(spec: ParsedOpenApiSpec | undefined): boolean {
@@ -9,14 +20,16 @@ function supportsJsonSchema(spec: ParsedOpenApiSpec | undefined): boolean {
 }
 
 /** Follow JSON Pointers in this document. Named anchors and other resources require a different resolver. */
-function localValue(spec: ParsedOpenApiSpec | undefined, raw: unknown, kind: "object" | "schema" | "path" = "object"): unknown {
+function localValue(spec: ParsedOpenApiSpec | undefined, raw: unknown, budget: SchemaWorkBudget | undefined, kind: "object" | "schema" | "path" = "object"): unknown {
+  budget?.charge();
   let value = raw;
   let description: string | undefined;
   const visited = new Set<string>();
   const modern = supportsJsonSchema(spec);
-  while (record(value) && "$ref" in value) {
+  while (isRecord(value) && "$ref" in value) {
     const ref = value.$ref;
     if (typeof ref !== "string" || !ref.startsWith("#/") || ref.length > 8192 || visited.has(ref) || visited.size >= 64) return;
+    budget?.charge();
     visited.add(ref);
     // Sibling operations, parameters or servers could collide with the
     // referenced item. Do not silently drop or override either definition.
@@ -30,6 +43,7 @@ function localValue(spec: ParsedOpenApiSpec | undefined, raw: unknown, kind: "ob
     let pointer: string;
     try { pointer = decodeURIComponent(ref.slice(2)); } catch { return; }
     const tokens = pointer.split("/");
+    budget?.charge(tokens.length);
     if (tokens.length > 128) return;
     value = spec;
     for (const token of tokens) {
@@ -42,7 +56,7 @@ function localValue(spec: ParsedOpenApiSpec | undefined, raw: unknown, kind: "ob
     }
   }
   if (description !== undefined) {
-    if (record(value)) return { ...value, description };
+    if (isRecord(value)) return { ...value, description };
     // Boolean schemas declare no types or fields, but a 3.1 use site can
     // still supply a field description alongside its $ref to a boolean.
     if (kind === "schema" && typeof value === "boolean") return { description };
@@ -50,64 +64,76 @@ function localValue(spec: ParsedOpenApiSpec | undefined, raw: unknown, kind: "ob
   return value;
 }
 
-export function resolvePathItem(spec: ParsedOpenApiSpec | undefined, path: string): OasPathItem | undefined {
-  const value = localValue(spec, spec?.paths?.[path], "path");
-  return record(value) ? value as OasPathItem : undefined;
+export function resolvePathItem(spec: ParsedOpenApiSpec | undefined, path: string, budget?: SchemaWorkBudget): OasPathItem | undefined {
+  const value = localValue(spec, spec?.paths?.[path], budget, "path");
+  return isRecord(value) ? value as OasPathItem : undefined;
 }
 
 /** Operations inherit path parameters, overriding by (in, name) in both dialects. */
-export function operationParameters(spec: ParsedOpenApiSpec | undefined, path: string, op: OasOperation): OasParameter[] {
-  const effective = new Map<string, OasParameter>();
+export function operationParameters(spec: ParsedOpenApiSpec | undefined, path: string, op: OasOperation, budget?: SchemaWorkBudget): OasParameter[] {
+  const effective: OasParameter[] = [];
+  // Keyed by the two strings as they are: a combined key would copy each
+  // name once for every operation that reads the parameter.
+  const positions = new Map<string, Map<string, number>>();
   const unmerged: OasParameter[] = [];
-  for (const group of [resolvePathItem(spec, path)?.parameters, op.parameters]) {
+  for (const group of [resolvePathItem(spec, path, budget)?.parameters, op.parameters]) {
     if (!Array.isArray(group)) continue;
+    budget?.charge(group.length);
     for (const raw of group) {
-      const parameter = localValue(spec, raw);
-      if (record(parameter) && typeof parameter.name === "string" && typeof parameter.in === "string") {
-        effective.set(JSON.stringify([parameter.in, parameter.name]), parameter as OasParameter);
-      } else if (record(raw)) {
+      const parameter = localValue(spec, raw, budget);
+      if (isRecord(parameter) && typeof parameter.name === "string" && typeof parameter.in === "string") {
+        let names = positions.get(parameter.in);
+        if (!names) positions.set(parameter.in, names = new Map());
+        let position = names.get(parameter.name);
+        if (position === undefined) names.set(parameter.name, position = effective.length);
+        effective[position] = parameter as OasParameter;
+      } else if (isRecord(raw)) {
         // Keep unresolved refs and incomplete inline parameters visible to the
         // checks that can still inspect them (or must decline to probe).
         unmerged.push(raw);
       }
     }
   }
-  return [...effective.values(), ...unmerged];
+  return [...effective, ...unmerged];
 }
 
-export function resolveRequestBody(spec: ParsedOpenApiSpec | undefined, op: OasOperation): OasRequestBody | undefined {
-  const body = localValue(spec, op.requestBody);
-  return record(body) && record(body.content) ? body as OasRequestBody : undefined;
+export function resolveRequestBody(spec: ParsedOpenApiSpec | undefined, op: OasOperation, budget?: SchemaWorkBudget): OasRequestBody | undefined {
+  const body = localValue(spec, op.requestBody, budget);
+  return isRecord(body) && isRecord(body.content) ? body as OasRequestBody : undefined;
 }
 
-function resolveSchema(spec: ParsedOpenApiSpec | undefined, schema: OasSchema | undefined): OasSchema | undefined {
-  const value = localValue(spec, schema, "schema");
+function resolveSchema(spec: ParsedOpenApiSpec | undefined, schema: OasSchema | undefined, budget?: SchemaWorkBudget): OasSchema | undefined {
+  const value = localValue(spec, schema, budget, "schema");
   if (typeof value === "boolean" && supportsJsonSchema(spec)) return value;
-  if (!record(value) || "$dynamicRef" in value || "$recursiveRef" in value) return;
+  if (!isRecord(value) || "$dynamicRef" in value || "$recursiveRef" in value) return;
   return value as OasSchemaObject;
 }
 
-export function declaresType(spec: ParsedOpenApiSpec | undefined, schema: OasSchema | undefined): boolean {
+export function declaresType(spec: ParsedOpenApiSpec | undefined, schema: OasSchema | undefined, budget?: SchemaWorkBudget): boolean | undefined {
   if (typeof schema !== "object") return false;
   const type = schema.type;
-  if (typeof type === "string") return type.trim() !== "";
-  return supportsJsonSchema(spec) && Array.isArray(type) && type.length > 0 &&
-    type.every(item => typeof item === "string" && item.trim() !== "");
+  if (typeof type === "string" && type.trim() !== "") return true;
+  if (Array.isArray(type)) budget?.charge(type.length);
+  if (supportsJsonSchema(spec) && Array.isArray(type) && type.length > 0 &&
+      type.every(item => typeof item === "string" && item.trim() !== "")) return true;
+  return schemaForFields(spec, schema, budget) ? false : undefined;
 }
 
-function mediaSchemas(spec: ParsedOpenApiSpec | undefined, content?: OasRequestBody["content"]): (OasSchema | undefined)[] {
-  return Object.values(content ?? {}).filter(media => media?.schema != null).map(media => resolveSchema(spec, media.schema));
+function mediaSchemas(spec: ParsedOpenApiSpec | undefined, content: OasRequestBody["content"], budget?: SchemaWorkBudget): (OasSchema | undefined)[] {
+  const mediaTypes = Object.values(content ?? {});
+  budget?.charge(mediaTypes.length);
+  return mediaTypes.filter(media => media?.schema != null).map(media => resolveSchema(spec, media.schema, budget));
 }
 
 /** An undefined entry means a declared source could not be inspected. */
-export function requestSchemas(spec: ParsedOpenApiSpec | undefined, path: string, op: OasOperation): (OasSchema | undefined)[] {
+export function requestSchemas(spec: ParsedOpenApiSpec | undefined, path: string, op: OasOperation, budget?: SchemaWorkBudget): (OasSchema | undefined)[] {
   if (spec?.swagger !== "2.0") {
     if (!op.requestBody) return [];
-    const body = resolveRequestBody(spec, op);
-    return body ? mediaSchemas(spec, body.content) : [undefined];
+    const body = resolveRequestBody(spec, op, budget);
+    return body ? mediaSchemas(spec, body.content, budget) : [undefined];
   }
-  const parameters = operationParameters(spec, path, op);
-  const schemas = parameters.flatMap(p => p.$ref ? [undefined] : p.in === "body" && p.schema ? [resolveSchema(spec, p.schema)] : []);
+  const parameters = operationParameters(spec, path, op, budget);
+  const schemas = parameters.flatMap(p => p.$ref ? [undefined] : p.in === "body" && p.schema ? [resolveSchema(spec, p.schema, budget)] : []);
   const form = parameters.filter(p => p.in === "formData");
   if (form.length) {
     schemas.push({
@@ -119,16 +145,16 @@ export function requestSchemas(spec: ParsedOpenApiSpec | undefined, path: string
   return schemas;
 }
 
-export function responseSchemas(spec: ParsedOpenApiSpec | undefined, response: OasResponse | undefined): (OasSchema | undefined)[] {
-  const value = localValue(spec, response);
-  if (!record(value)) return response?.$ref ? [undefined] : [];
+export function responseSchemas(spec: ParsedOpenApiSpec | undefined, response: OasResponse | undefined, budget?: SchemaWorkBudget): (OasSchema | undefined)[] {
+  const value = localValue(spec, response, budget);
+  if (!isRecord(value)) return response?.$ref ? [undefined] : [];
   const resolved = value as OasResponse;
-  if (spec?.swagger !== "2.0") return mediaSchemas(spec, resolved.content);
-  return resolved.schema ? [resolveSchema(spec, resolved.schema)] : [];
+  if (spec?.swagger !== "2.0") return mediaSchemas(spec, resolved.content, budget);
+  return resolved.schema ? [resolveSchema(spec, resolved.schema, budget)] : [];
 }
 
-export function schemaForFields(spec: ParsedOpenApiSpec | undefined, schema: OasSchema | undefined): OasSchemaObject | undefined {
-  const resolved = resolveSchema(spec, schema);
+export function schemaForFields(spec: ParsedOpenApiSpec | undefined, schema: OasSchema | undefined, budget?: SchemaWorkBudget): OasSchemaObject | undefined {
+  const resolved = resolveSchema(spec, schema, budget);
   // Boolean schemas have no named fields. Applicators and embedded resources
   // need deeper evaluation before we can attribute fields or descriptions.
   if (typeof resolved === "boolean") return {};

@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
-import { terminalText } from "../render/terminal-text.js";
+import { terminalText } from "../utils/terminal-text.js";
 import { caseFingerprint, readCase, selectTarget } from "./case.js";
-import { compareRuns } from "./compare.js";
+import { compareValidatedRuns } from "./compare.js";
 import { type Assessment, type EvidenceEvent, JourneyFault, type RunReport } from "./contracts.js";
 import { decisionRepair } from "./decision.js";
 import { caseTemplate, runDemo } from "./demo.js";
@@ -38,7 +38,7 @@ function eventLine(event: EvidenceEvent): string {
   // Old reports can carry a generic invalid decision without a recorded reason.
   const preview = event.code === "INVALID_DECISION" && !Object.hasOwn(decisionRepair, event.preview ?? "")
     ? "" : event.preview;
-  return [event.id, event.kind, event.path, event.status, event.code, preview]
+  return [event.id, event.kind, event.path, event.status, event.code, preview, event.linksTruncated ? "Links truncated" : undefined]
     .filter(value => value !== undefined && value !== "").map(value => safe(String(value))).join("  ");
 }
 
@@ -104,21 +104,28 @@ async function live(path: string, opts: Options): Promise<void> {
   const target = opts.target!;
   selectTarget(c, target);
   const cancel = new AbortController();
-  const interrupt = () => cancel.abort();
+  let interruption = 130;
+  const interrupt = (signal: NodeJS.Signals) => {
+    interruption = signal === "SIGTERM" ? 143 : 130;
+    if (cancel.signal.aborted) process.exit(interruption);
+    cancel.abort();
+  };
   process.on("SIGINT", interrupt);
+  process.on("SIGTERM", interrupt);
   try {
     const backend = await createProvider(opts.provider!, opts.model!, cancel.signal);
     const run = await runJourney(c, {
       target, repeat: Number(repeat), mode: "live", backend, transport: createProductTransport, signal: cancel.signal
     });
     emit(run, renderRun(run), opts.json);
-    if (run.status === "cancelled") process.exitCode = 130;
+    if (run.status === "cancelled") process.exitCode = interruption;
     else if (!(run.counts.pass + run.counts.fail) && (!run.control || run.control.verdict === "inconclusive")) process.exitCode = 2;
   } catch (error) {
     if (!cancel.signal.aborted) throw error;
-    writeJourneyError("CANCELLED", "Interrupted during setup", !!opts.json, 130);
+    writeJourneyError("CANCELLED", "Interrupted during setup", !!opts.json, interruption);
   } finally {
     process.removeListener("SIGINT", interrupt);
+    process.removeListener("SIGTERM", interrupt);
   }
 }
 
@@ -167,12 +174,19 @@ export async function executeJourney(name: string, args: string[], opts: Options
       }
       case "compare": {
         code = "INVALID_REPORT";
-        const [before, after] = await Promise.all(args.map(readRunReport));
-        const { report, exitCode } = compareRuns(before, after, opts.gate);
+        const [before, after] = await Promise.all(args.map(async (path, index) => {
+          try {
+            return await readRunReport(path);
+          } catch (error) {
+            const role = index === 0 ? "baseline" : "candidate";
+            throw new Error(role + " report: " + (error instanceof Error ? error.message : "read failed"));
+          }
+        }));
+        const { report, exitCode } = compareValidatedRuns(before, after, opts.gate);
         const actor = (run: RunReport) => `${run.counts.pass}/${run.counts.planned} passed, ${run.counts.inconclusive} inconclusive`;
         const lines = [`Actor: ${actor(before)} -> ${actor(after)}`];
         if (report.passRateDeltaPercentagePoints !== null) {
-          const delta = Number(report.passRateDeltaPercentagePoints.toFixed(2));
+          const delta = report.passRateDeltaPercentagePoints;
           lines.push(`Actor pass rate change: ${delta > 0 ? "+" : ""}${delta} percentage points`);
         }
         if (!report.compatible) lines.push("Incompatible: " + report.mismatches.map(safe).join(", "));

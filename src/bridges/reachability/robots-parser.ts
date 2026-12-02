@@ -1,8 +1,8 @@
+import { parseReference } from "../../utils/url.js";
 // RFC 9309 robots.txt parser and path matcher
 // Pure logic, no I/O
 
 export interface RobotsTxtResult {
-  parseable: boolean;
   ruleCount: number;
   groups: RobotsGroup[];
   sitemaps: string[];
@@ -23,16 +23,12 @@ export interface RobotsRule {
  * Handles RFC 9309 edge cases: BOM, CRLF/CR/LF, comments,
  * case-insensitive directives, case-sensitive paths, group boundaries.
  */
-export function parseRobotsTxt(content: string): RobotsTxtResult {
+export function parseRobotsTxt(content: string, documentUrl?: string): RobotsTxtResult {
   const groups: RobotsGroup[] = [];
   const sitemaps: string[] = [];
 
-  // 1. Strip UTF-8 BOM
-  let text = content;
-  if (text.charCodeAt(0) === 0xfeff || text.startsWith("\xEF\xBB\xBF")) {
-    text = text.replace(/^\xEF\xBB\xBF/, "").replace(/^\uFEFF/, "");
-  }
-
+  // A UTF-8 BOM decoded under a declared Latin-1/windows-1252 charset arrives as "\u00EF\u00BB\u00BF".
+  const text = content.replace(/^(?:\uFEFF|\u00EF\u00BB\u00BF)/, "");
   // 2. Split on CRLF, CR, or LF
   const lines = text.split(/\r\n|\r|\n/);
 
@@ -57,15 +53,17 @@ export function parseRobotsTxt(content: string): RobotsTxtResult {
 
     switch (directive) {
       case "user-agent": {
+        const token = value.split(/[\s/]/, 1)[0].toLowerCase();
+        const agents = /^(?:\*|[a-z_-]+)$/.test(token) ? [token] : [];
         // 6. If currentGroup has rules, start a new group
         if (currentGroup && currentGroup.rules.length > 0) {
           groups.push(currentGroup);
-          currentGroup = { userAgents: [value.toLowerCase()], rules: [] };
+          currentGroup = { userAgents: agents, rules: [] };
         } else if (currentGroup) {
           // Consecutive User-agent lines = same group
-          currentGroup.userAgents.push(value.toLowerCase());
+          if (agents.length) currentGroup.userAgents.push(token);
         } else {
-          currentGroup = { userAgents: [value.toLowerCase()], rules: [] };
+          currentGroup = { userAgents: agents, rules: [] };
         }
         break;
       }
@@ -82,7 +80,11 @@ export function parseRobotsTxt(content: string): RobotsTxtResult {
 
       case "sitemap": {
         // 8. Sitemaps are not tied to any group
-        sitemaps.push(value);
+        if (!value || /[\s\\<>]/.test(value)) break;
+        const url = parseReference(value, documentUrl);
+        if (url && ["http:", "https:"].includes(url.protocol) && !url.username && !url.password) {
+          sitemaps.push(url.href);
+        }
         break;
       }
 
@@ -101,18 +103,47 @@ export function parseRobotsTxt(content: string): RobotsTxtResult {
   const ruleCount = groups.reduce((sum, g) => sum + g.rules.length, 0);
 
   return {
-    parseable: true,
     ruleCount,
     groups,
     sitemaps,
   };
 }
 
+// RFC 9309 compares paths by octet, with percent-encoded unreserved ASCII decoded.
+function normalizePath(path: string): string {
+  return path.replace(/%[a-fA-F0-9]{2}|[^\x00-\x7f]/gu, value => {
+    if (!value.startsWith("%")) return encodeURIComponent(/[\uD800-\uDFFF]/u.test(value) ? "\uFFFD" : value);
+    const character = String.fromCharCode(Number.parseInt(value.slice(1), 16));
+    return /^[a-zA-Z0-9._~-]$/.test(character) ? character : value.toUpperCase();
+  });
+}
+
+export function matchesPath(pattern: string, path: string): boolean {
+  return matchesNormalizedPath(normalizePath(pattern), normalizePath(path.startsWith("/") ? path : "/" + path));
+}
+
+export function isAllowed(rules: RobotsRule[], path: string): boolean {
+  const target = normalizePath(path.startsWith("/") ? path : "/" + path);
+  let longest = -1;
+  let allowed = true;
+  for (const rule of rules) {
+    if (!rule.path) continue;
+    const pattern = normalizePath(rule.path);
+    if (!matchesNormalizedPath(pattern, target)) continue;
+    const length = pattern.replace(/%[A-F0-9]{2}/g, "x").length;
+    if (length > longest || (length === longest && rule.type === "allow")) {
+      longest = length;
+      allowed = rule.type === "allow";
+    }
+  }
+  return allowed;
+}
+
 /**
  * Check whether a robots.txt path pattern matches a given URL path.
  * Supports * wildcards and $ end anchor per RFC 9309.
  */
-export function matchesPath(pattern: string, path: string): boolean {
+function matchesNormalizedPath(pattern: string, path: string): boolean {
   const anchored = pattern.endsWith("$");
   const glob = anchored ? pattern.slice(0, -1) : pattern;
   const [prefix, ...parts] = glob.split("*");

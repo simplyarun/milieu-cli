@@ -9,7 +9,7 @@ From the source checkout, build the scanner and run the replay. The harness call
 ```sh
 npm ci --engine-strict
 npm run build
-node --permission --allow-fs-read="*" scripts/calibration/run.ts . > candidate.json
+node --permission --allow-worker --allow-fs-read="*" scripts/calibration/run.ts . > candidate.json
 ./node_modules/.bin/vitest run src/core/__tests__/scanner-calibration.test.ts src/journey/__tests__/onboarding.test.ts
 ```
 

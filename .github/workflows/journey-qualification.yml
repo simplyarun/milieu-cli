@@ -24,10 +24,11 @@ jobs:
       - name: Install the candidate
         shell: bash
         run: |
-          npm ci --engine-strict
-          npm pack
+          npm ci --engine-strict --ignore-scripts
+          npm run build
+          npm pack --ignore-scripts
           mkdir consumer
-          npm install --prefix consumer --engine-strict --no-audit --no-fund ./milieu-cli-*.tgz
+          npm install --prefix consumer --engine-strict --ignore-scripts --no-audit --no-fund ./milieu-cli-*.tgz
       - name: Prepare approved synthetic cases
         env:
           WORKING: ${{ vars.JOURNEY_WORKING_ORIGIN }}

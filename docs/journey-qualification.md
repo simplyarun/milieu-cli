@@ -1,6 +1,6 @@
 # Qualifying a Journey release candidate
 
-Use a reviewed source checkout, its lockfile and the candidate tarball. The scripted demo runs offline. Live qualification requires two public HTTPS sites and two separately configured providers. Deployment, model downloads, paid API use and publication each require the operator's decision.
+The commands below use maintainer scripts available in the source repository. Run them from a reviewed checkout with its lockfile and the candidate tarball. The scripted demo runs offline. Live qualification requires two public HTTPS sites and two separately configured providers. Deployment, model downloads, paid API use and publication each require the operator's decision.
 
 ## Prepare the two product sites
 
@@ -31,17 +31,16 @@ node scripts/qualify-journeys.ts "$CONSUMER/node_modules/milieu-cli/dist/cli/ind
 
 Each backend needs four runs and 20 fresh attempts. Each working case needs at least four passes. Each broken case needs zero passes and at least four failures linked to the intended missing passage or missing `/items` at HTTP 200. Every direct API control must give the intended verdict. Identify the failed assertions and event IDs, count inconclusive reasons, and record model/digest, runtime and durations in the qualification record. The script saves the versioned reports and `summary.json`. Review bounded excerpts before sharing.
 
-The manual `Live Journey qualification` workflow runs only on the trusted default branch. Protect the `journey-qualification` GitHub environment with maintainer review. Set `JOURNEY_WORKING_ORIGIN`, `JOURNEY_BROKEN_ORIGIN`, `JOURNEY_OLLAMA_MODEL`, `JOURNEY_OPENAI_MODEL`, and the OpenAI secret there. Use a dedicated self-hosted runner labeled `journey-ollama` with local-only inference already configured. Dispatch once for each provider. Review the retained reports for the approved synthetic sites. Contribution CI needs no provider credentials.
+The manual `Live Journey qualification` workflow runs only on the trusted default branch. Protect the `journey-qualification` GitHub environment with maintainer review. Set `JOURNEY_WORKING_ORIGIN`, `JOURNEY_BROKEN_ORIGIN`, `JOURNEY_OLLAMA_MODEL`, `JOURNEY_OPENAI_MODEL`, and the OpenAI secret there. Use a dedicated, ephemeral self-hosted runner labeled `journey-ollama` with local-only inference already configured. Dispatch once for each provider. Review the retained reports for the approved synthetic sites. Contribution CI needs no provider credentials.
 
 ## Package and platform evidence
 
 ```sh
 npm ci --engine-strict
 npm run typecheck
-npm run build
 npm test
-npm pack
-node scripts/smoke-journey-package.ts milieu-cli-0.4.0-rc.8.tgz
+candidate=$(npm pack --ignore-scripts --silent)
+node scripts/smoke-journey-package.ts "$candidate"
 ```
 
-The CI workflow builds the same commit on the four Ubuntu Node versions, packs one tarball, and passes that artifact to clean Linux, macOS and Windows consumers. Check its SHA-256 in each native run. The installed walkthrough runs scan help and the offline demo through both binary names, extracts and inspects single reports, initializes and validates a case, and checks the failing control gate. It resolves the packaged README guide links. A workflow definition alone cannot establish a platform result.
+CI tests the same commit on four Ubuntu Node versions and on macOS and Windows. It packs one immutable artifact for the three native installation jobs. Each runs scan help, a blocked loopback scan and the offline demo through both binary names, inspects saved reports, initializes and validates a case, checks the failing control gate, and resolves the packaged README guide links. A successful job records the SHA-256 of the tarball it installed. The publish job verifies its download against the digest returned by qualification. Use the completed jobs for the candidate commit as platform evidence.

@@ -1,5 +1,8 @@
-import { parse, type DefaultTreeAdapterTypes } from "parse5";
-import type { Check, HttpResponse, HttpSuccess } from "../../core/types.js";
+import { isHtmlMediaType, isMarkdownMediaType, mediaType } from "../../utils/http-types.js";
+import type { DefaultTreeAdapterTypes } from "parse5";
+import { looksLikeHtml, parseHtml } from "../../utils/html.js";
+import { parseReference } from "../../utils/url.js";
+import type { Check, ContentSource, HttpResponse, HttpSuccess } from "../../core/types.js";
 
 /** Well-known paths for developer documentation */
 export const DOC_PATHS = [
@@ -18,6 +21,30 @@ export function isDeveloperDocsLink(url: URL): boolean {
   return /^(?:docs|developers?)\.[^.]+\./i.test(url.hostname) || DOC_PATHS.some(path => docPathMatches(url, path));
 }
 
+export function relatedHost(url: URL, site: URL): boolean {
+  const domain = site.hostname.replace(/^www\./i, "");
+  return url.hostname === domain || url.hostname.endsWith("." + domain);
+}
+
+export interface DiscoverySource extends ContentSource {
+  url?: string;
+  document?: ReturnType<typeof readDocument>;
+  markdown?: boolean;
+}
+
+// Only body-only callers need a base for resolving relative links.
+export function sourceDocument(source: DiscoverySource) {
+  return source.document ?? readDocument(source.content, source.url ?? "https://source.invalid/");
+}
+
+export function isMarkdownSource(source: DiscoverySource): boolean {
+  return source.markdown ?? !/<(?:!--|[a-z][\w:-]*(?:[\s/>]))/i.test(source.content);
+}
+
+export function markdownLinks(text: string) {
+  return text.matchAll(/\[([^\[\]\r\n]{0,512})\]\([ \t]{0,32}<?([^()<>\s]{1,2048})>?[ \t]{0,32}\)/g);
+}
+
 export type DocState = "verified" | "homepage-fallback" | "login-interstitial" | "unverified" | "absent" | "incomplete";
 export interface DocFetch {
   requestedUrl: string;
@@ -27,6 +54,7 @@ export interface DocFetch {
 }
 export interface PublishedSources {
   homeLinks: URL[];
+  homeDocument?: ReturnType<typeof readDocument>;
   docs: DocFetch[];
 }
 
@@ -35,20 +63,25 @@ export function safeUrl(url: URL): boolean {
 }
 
 export function readDocument(body: string, documentUrl?: string) {
-  const document = parse(body);
+  const document = parseHtml(body);
   type Node = DefaultTreeAdapterTypes.ChildNode;
-  const nodes: { node: Node; heading: boolean; form: boolean }[] =
-    [...document.childNodes].reverse().map(node => ({node, heading: false, form: false}));
+  const nodes: { node: Node; heading: boolean; form: boolean; anchor: boolean }[] =
+    [...document.childNodes].reverse().map(node => ({node, heading: false, form: false, anchor: false}));
   const hrefs = new Set<string>();
   const alternates = new Set<string>();
   const headings: string[] = [];
   const visible: string[] = [];
   let passwordForm = false;
   let hasForm = false;
+  const webhookSignals = new Set<string>();
   let base: string | undefined;
   while (nodes.length) {
-    const { node, heading, form } = nodes.pop()!;
+    const { node, heading, form, anchor } = nodes.pop()!;
     if (node.nodeName === "#text" && "value" in node) {
+      if (/webhook/i.test(node.value)) {
+        if (anchor) webhookSignals.add("webhook link text");
+        if (heading) webhookSignals.add("webhook heading");
+      }
       if (heading) headings.push(node.value);
       else visible.push(node.value);
     }
@@ -58,27 +91,33 @@ export function readDocument(body: string, documentUrl?: string) {
       ["template", "script", "style", "noscript"].includes(tag) || node.attrs.some(a => a.name === "hidden")) continue;
     const attr = (name: string) => node.attrs.find(a => a.name === name)?.value;
     const href = attr("href");
-    if (tag === "base" && href !== undefined) base ??= URL.parse(href, documentUrl)?.href ?? documentUrl;
-    if (tag === "a" && href !== undefined) hrefs.add(href);
+    if (tag === "base" && href !== undefined) base ??= parseReference(href, documentUrl)?.href ?? documentUrl;
+    if (tag === "a" && href) {
+      hrefs.add(href);
+      if (/webhook/i.test(href)) webhookSignals.add("webhook link");
+    }
+    if (tag === "link" && href && attr("rel")?.toLowerCase().split(/\s+/).includes("hub")) {
+      webhookSignals.add("websub hub");
+    }
     if (tag === "link" && href !== undefined && attr("rel")?.toLowerCase().split(/\s+/).includes("alternate") &&
-      attr("type")?.split(";")[0].trim().toLowerCase() === "text/markdown") alternates.add(href);
+      isMarkdownMediaType(attr("type")?.split(";")[0].trim().toLowerCase() ?? "")) alternates.add(href);
     if (tag === "form") hasForm = true;
     if (form && tag === "input" && attr("type")?.toLowerCase() === "password") passwordForm = true;
     for (let i = node.childNodes.length - 1; i >= 0; --i) {
-      nodes.push({ node: node.childNodes[i], heading: heading || /^(title|h[1-3])$/.test(tag), form: form || tag === "form" });
+      nodes.push({ node: node.childNodes[i], heading: heading || /^(title|h[1-6])$/.test(tag), form: form || tag === "form", anchor: anchor || tag === "a" });
     }
   }
   function resolve(raw: Set<string>) {
     const urls = new Map<string, URL>();
     for (const href of raw) {
-      const url = URL.parse(href, base ?? documentUrl);
+      const url = parseReference(href, base ?? documentUrl);
       if (!url || !["http:", "https:"].includes(url.protocol)) continue;
       url.hash = "";
       urls.set(url.href, url);
     }
     return [...urls.values()];
   }
-  return { links: resolve(hrefs), markdownAlternates: resolve(alternates), headings: headings.join(" "), text: visible.join(" "), passwordForm, hasForm };
+  return { links: resolve(hrefs), markdownAlternates: resolve(alternates), headings: headings.join(" "), text: visible.join(" "), webhookSignals, passwordForm, hasForm };
 }
 
 export function htmlLinks(body: string, documentUrl?: string): URL[] {
@@ -95,11 +134,14 @@ export function completeRepresentation(response: HttpSuccess): boolean {
 }
 
 function isCompleteHtml(response: HttpSuccess): boolean {
-  return completeRepresentation(response) && response.headers["content-type"]?.split(";")[0].trim().toLowerCase() === "text/html";
+  return completeRepresentation(response) && isHtmlMediaType(mediaType(response.headers));
 }
 
 const DOC_HEADING = /\b(?:documentation|docs|api reference|developer (?:guide|portal)|quick[ -]?start|getting started|integration guide)\b/i;
-const DOC_CONTENT = /\b(?:API|endpoint|SDK|guide|install|curl|integration|reference|tutorial|authentication|GET|POST|OpenAPI)\b/i;
+function hasDocContent(text: string): boolean {
+  return /\b(?:API|endpoints?|SDK|install|curl|integration|authentication|OpenAPI)\b/i.test(text) ||
+    /\b(?:GET|POST|PUT|PATCH|DELETE|HEAD)\s+\//.test(text);
+}
 
 export function classifyDoc(doc: DocFetch, homeUrl?: string, homeBody?: string, ownHomepage = false): DocState {
   const response = doc.response;
@@ -112,18 +154,18 @@ export function classifyDoc(doc: DocFetch, homeUrl?: string, homeBody?: string, 
   const home = homeUrl && URL.parse(homeUrl);
   if (!ownHomepage && ((home && url.origin === home.origin && url.pathname === home.pathname) ||
     (homeBody?.trim() && homeBody.trim() === response.body.trim()))) return "homepage-fallback";
-  const type = response.headers["content-type"]?.split(";")[0].trim().toLowerCase();
-  if (type === "text/markdown" && !/^\s*</.test(response.body)) {
+  const type = mediaType(response.headers);
+  if (isMarkdownMediaType(type) && !looksLikeHtml(response.body)) {
     const lines = response.body.split(/\r?\n/);
     const heading = lines.some(line => /^#{1,3}\s/.test(line) && DOC_HEADING.test(line));
     const content = lines.filter(line => !/^\s*#/.test(line)).join(" ");
-    return heading && DOC_CONTENT.test(content) ? "verified" : "unverified";
+    return heading && hasDocContent(content) ? "verified" : "unverified";
   }
-  if (type !== "text/html") return "unverified";
+  if (!isHtmlMediaType(type)) return "unverified";
   const parsed = doc.document ??= readDocument(response.body, response.url);
   if (parsed.passwordForm || (parsed.hasForm && /\/(?:sign[-_]?in|log[-_]?in)(?:\/|$)/i.test(url.pathname) &&
       /\b(?:sign in|log in|login)\b/i.test(parsed.text))) return "login-interstitial";
-  return DOC_HEADING.test(parsed.headings) && DOC_CONTENT.test(parsed.text) ? "verified" : "unverified";
+  return DOC_HEADING.test(parsed.headings) && hasDocContent(parsed.text) ? "verified" : "unverified";
 }
 
 export function docFetchFor(link: URL, docs: PublishedSources["docs"]) {

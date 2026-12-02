@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -189,6 +189,19 @@ describe("offline diff command", () => {
       await writeFile(path, bytes);
       expect(await readReport(path)).toEqual(report);
     }
+  });
+
+  it("rejects oversized files before reading their contents", async () => {
+    const path = join(directory, "oversized.json");
+    await writeFile(path, "");
+    await truncate(path, 32 * 1024 * 1024 + 1);
+    await expect(readReport(path)).rejects.toThrow(/regular JSON file within/);
+  });
+
+  it("identifies which report supplied a non-origin URL", async () => {
+    const path = join(directory, "invalid-origin.json");
+    await writeFile(path, JSON.stringify(scanReport("https://example.com/docs")));
+    await expect(readReport(path)).rejects.toThrow(/invalid-origin\.json: .*origin/);
   });
 
   it("rejects duplicate check IDs and non-file inputs", async () => {

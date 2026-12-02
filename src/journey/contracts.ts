@@ -18,6 +18,7 @@ export interface ModelIdentity {
   requested: string;
   resolved: string[];
   digest: string | null;
+  settings?: { contextTokens?: number; temperature?: number; seed?: number };
 }
 export interface Message {
   role: "system" | "user" | "assistant";
@@ -28,18 +29,32 @@ export interface ModelBackend {
   decide(messages: readonly Message[], signal: AbortSignal): Promise<unknown>;
   /** Detect changes in the locally selected model after the last turn. */
   finalize?(signal: AbortSignal): Promise<void>;
-  /** Removes configured provider secrets from text before emission. */
-  redact?(text: string): string;
+  /** The configured credential is redacted in both the runner and its analysis worker. */
+  credentialForRedaction?(): string | undefined;
 }
+export function redactLiteral(text: string, credential?: string): string {
+  return credential ? text.replaceAll(credential, "[REDACTED]") : text;
+}
+
+export type ProductFaultCode =
+  | "TARGET_TIMEOUT" | "TARGET_UNAVAILABLE" | "TARGET_RATE_LIMIT" | "BOT_BLOCKED"
+  | "SCOPE_DENIED" | "BUDGET_EXHAUSTED" | "CANCELLED" | "REDIRECT_BLOCKED" | "INCOMPLETE_BODY";
+export type FaultCode = ProductFaultCode
+  | "INTERNAL_ERROR" | "HISTORY_LIMIT" | "DOCUMENT_ENCODING" | "DOCUMENT_LIMIT" | "DOCUMENT_MEDIA_TYPE" | "JSON_LIMIT"
+  | "INVALID_REPEAT" | "CASE_CONTAINS_CREDENTIAL" | "INVALID_PROVIDER" | "INVALID_MODEL" | "PROBE_FAILED"
+  | "MODEL_AUTH" | "MODEL_CHANGED" | "MODEL_NOT_INSTALLED" | "MODEL_NOT_LOCAL" | "MODEL_PROTOCOL"
+  | "MODEL_RATE_LIMIT" | "MODEL_REDIRECT" | "MODEL_REFUSAL" | "MODEL_RESPONSE_LIMIT" | "MODEL_REQUIRED"
+  | "MODEL_TIMEOUT" | "MODEL_TRUNCATED" | "MODEL_UNAVAILABLE" | "PROVIDER_REQUIRED";
+
 export interface ProductResponse {
   status: number | null;
   mediaType: string;
   body: Uint8Array;
-  code?: string;
+  code?: ProductFaultCode;
 }
 export type ProductTransport = (url: URL, signal: AbortSignal) => Promise<ProductResponse>;
 export class JourneyFault extends Error {
-  constructor(readonly code: string) {
+  constructor(readonly code: FaultCode) {
     super(code);
   }
 }
@@ -51,7 +66,24 @@ export interface EvidenceEvent {
   status?: number;
   code?: string;
   preview?: string;
+  linksTruncated?: true;
+  /** Archived navigation evidence. Never sent to the actor. */
+  requiredLink?: "offered" | "hidden" | "absent";
 }
+export function documentPreview(clipped: boolean): string {
+  return clipped ? "Partial document observation" : "Complete document observation";
+}
+
+export function isObservedPage(event: EvidenceEvent): boolean {
+  return event.kind === "page" && !event.code && event.status !== undefined &&
+    event.status >= 200 && event.status < 300 &&
+    (event.preview === documentPreview(false) || event.preview === documentPreview(true));
+}
+
+export function jsonPreview(clipped: boolean): string {
+  return clipped ? "Partial JSON observation" : "Complete JSON observation";
+}
+
 export interface StringSummary {
   preview: string;
   sha256: string;
@@ -66,6 +98,11 @@ export interface Assertion {
   evidenceIds: string[];
   coverage?: "complete" | "clipped" | "redacted" | "unavailable" | "not-read";
 }
+/** A measured failure decides the assessment even when another assertion is unmeasured. */
+export function decisiveAssertion(assertions: readonly Assertion[]): Assertion | undefined {
+  return assertions.find(a => a.verdict === "fail") ?? assertions.find(a => a.verdict === "inconclusive");
+}
+
 export interface Assessment {
   verdict: Verdict;
   code?: string;
@@ -82,7 +119,7 @@ export interface Control extends Assessment {
   events: EvidenceEvent[];
 }
 export interface RunReport {
-  schemaVersion: 1 | 2;
+  schemaVersion: 1 | 2 | 3;
   kind: "journey_run";
   runId: string;
   mode: "live" | "scripted";
@@ -93,10 +130,11 @@ export interface RunReport {
   caseKind: JourneyCase["kind"];
   caseFingerprint: string;
   requirements:
-    | { sourcePath: string; disposition: Disposition }
+    | { sourcePath: string; disposition: Disposition; excerptDigest?: string; answerDigest?: string }
     | {
         apiPath: string;
         requiredDocsPath: string | null;
+        /** SHA-256 of the UTF-8 JSON string literal of the NFC, whitespace-normalized excerpt. */
         requiredDocsExcerptDigest?: string;
         assertionIds: string[];
       };

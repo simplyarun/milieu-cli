@@ -1,7 +1,7 @@
-import type { ApiCase, GroundedCase, JourneyCase, JsonScalar } from "./case.js";
-import type { Assessment, Assertion, EvidenceEvent, Verdict } from "./contracts.js";
+import { stringDigest, type ApiCase, type GroundedCase, type JourneyCase, type JsonScalar } from "./case.js";
+import { decisiveAssertion, isObservedPage, type Assessment, type Assertion, type EvidenceEvent, type Verdict } from "./contracts.js";
 import type { ExcerptRead } from "./excerpt.js";
-import type { Decision } from "./decision.js";
+import type { FinishDecision } from "./decision.js";
 import { clip, normalize } from "./document.js";
 
 /** Private observation. Only the event and selected assertion summaries enter a report. */
@@ -10,9 +10,12 @@ export interface Observation {
   text?: string;
   excerpt?: ExcerptRead;
   clipped?: boolean;
+  hiddenPath?: string;
+  offeredPath?: string;
   json?: unknown;
   originalJson?: unknown;
   jsonCode?: string;
+  apiAssessment?: Assessment;
 }
 const missing = { missing: true } as const;
 const check = (
@@ -24,8 +27,7 @@ const check = (
   code?: string,
 ): Assertion => ({ id, verdict, expected, observed, evidenceIds, ...(code && { code }) });
 function assess(assertions: Assertion[]): Assessment {
-  const issue =
-    assertions.find((x) => x.verdict === "fail") ?? assertions.find((x) => x.verdict === "inconclusive");
+  const issue = decisiveAssertion(assertions);
   return { verdict: issue?.verdict ?? "pass", ...(issue && { code: issue.code }), assertions };
 }
 export function operational(code: string, id: string): Assessment {
@@ -65,7 +67,19 @@ function summarize(value: unknown): Assertion["observed"] {
   if (typeof value === "object" && value !== null) return { type: Array.isArray(value) ? "array" : "object" };
   return value as JsonScalar;
 }
+export function boundAssertion(assertion: Assertion, clean: (value: string) => string): void {
+  function bounded<T extends Assertion["observed"]>(value: T): T | { preview: string; sha256: string } {
+    if (typeof value !== "string") return value;
+    const safe = clean(value);
+    if (safe === value && Buffer.byteLength(value) <= 256) return value;
+    return { preview: clip(safe, 256), sha256: stringDigest(value) };
+  }
+  assertion.expected = bounded(assertion.expected);
+  assertion.observed = bounded(assertion.observed);
+}
+
 export function verifyApi(c: ApiCase, obs: Observation): Assessment {
+  if (obs.apiAssessment) return obs.apiAssessment;
   const { id, status, code } = obs.event;
   const ids = [id];
   if (code)
@@ -125,8 +139,16 @@ function unavailable(
     ? start
     : undefined;
 }
-function missingSource(id: string, path: string, observations: Observation[], finishId: string): Assessment {
-  const blocked = unavailable(observations, id === "api.evidence" ? "api" : "page", path);
+function hiddenNavigation(observations: Observation[], path: string) {
+  if (observations.some(o => o.offeredPath === path || o.event.path === path)) return;
+  return observations.find(o => o.hiddenPath === path);
+}
+function missingSource(id: string, path: string, observations: Observation[], finishId: string, requiredDocsPath?: string): Assessment {
+  const kind = id === "api.evidence" ? "api" : "page";
+  // An observed API response could have been cited regardless of how its path was discovered.
+  const hidden = requiredDocsPath && !observations.some(o => o.event.kind === kind && o.event.path === path) ?
+    hiddenNavigation(observations, requiredDocsPath) : undefined;
+  const blocked = hidden ?? unavailable(observations, kind, path);
   return assess([
     check(
       id,
@@ -134,22 +156,22 @@ function missingSource(id: string, path: string, observations: Observation[], fi
       path,
       missing,
       [blocked?.event.id ?? finishId],
-      blocked?.event.code ?? "MISSING_EVIDENCE",
+      hidden ? "LINK_LIMIT" : (blocked?.event.code ?? "MISSING_EVIDENCE"),
     ),
   ]);
 }
 function verifyGrounded(
   c: GroundedCase,
-  d: Decision,
+  d: FinishDecision,
   cited: Observation[],
   all: Observation[],
   finishId: string,
   safeAnswer: string | null,
 ): Assessment {
   const sources = cited.filter(
-    (o) => o.event.kind === "page" && o.event.path === c.expect.sourcePath && o.text !== undefined,
+    (o) => o.event.kind === "page" && o.event.path === c.expect.sourcePath && isObservedPage(o.event),
   );
-  if (!sources.length) return missingSource("docs.passage", c.expect.sourcePath, all, finishId);
+  if (!sources.length) return missingSource("docs.passage", c.expect.sourcePath, all, finishId, c.expect.sourcePath);
   const excerpt = normalize(c.expect.excerpt);
   const source =
     sources.find((o) => o.text!.includes(excerpt)) ?? sources.find((o) => o.clipped) ?? sources[0];
@@ -216,7 +238,7 @@ function verifyDocsExcerpt(c: ApiCase, earlier: Observation[], apiId: string): A
 }
 export function verifyFinish(
   c: JourneyCase,
-  d: Decision,
+  d: FinishDecision,
   all: Observation[],
   finishId: string,
   safeAnswer: string | null,
@@ -239,7 +261,7 @@ export function verifyFinish(
   }
   if (c.kind === "grounded_answer") return verifyGrounded(c, d, cited, all, finishId, safeAnswer);
   const apis = cited.filter((o) => o.event.kind === "api" && o.event.path === c.expect.apiPath);
-  if (!apis.length) return missingSource("api.evidence", c.expect.apiPath, all, finishId);
+  if (!apis.length) return missingSource("api.evidence", c.expect.apiPath, all, finishId, c.expect.requiredDocsPath);
   const results = apis.map((api) => {
     const checks: Assertion[] = [];
     const earlier = all.slice(0, all.indexOf(api));
@@ -247,10 +269,11 @@ export function verifyFinish(
       const pages = earlier.filter(
         (o) => o.event.kind === "page" && o.event.path === c.expect.requiredDocsPath,
       );
-      const docs = pages.find((o) => o.text !== undefined);
+      const docs = pages.find((o) => isObservedPage(o.event));
+      const hidden = hiddenNavigation(earlier, c.expect.requiredDocsPath);
       const blocked = docs
         ? undefined
-        : (unavailable(earlier, "page", c.expect.requiredDocsPath) ??
+        : (hidden ?? unavailable(earlier, "page", c.expect.requiredDocsPath) ??
           (c.expect.requiredDocsExcerpt ? pages[0] : undefined));
       checks.push(
         check(
@@ -259,7 +282,7 @@ export function verifyFinish(
           c.expect.requiredDocsPath,
           docs?.event.path ?? missing,
           docs ? [docs.event.id, api.event.id] : [api.event.id, ...(blocked ? [blocked.event.id] : [])],
-          docs ? undefined : (blocked?.event.code ?? (blocked ? "DOCUMENT_UNAVAILABLE" : "DOCS_ORDER")),
+          docs ? undefined : hidden ? "LINK_LIMIT" : (blocked?.event.code ?? (blocked ? "DOCUMENT_UNAVAILABLE" : "DOCS_ORDER")),
         ),
       );
     }

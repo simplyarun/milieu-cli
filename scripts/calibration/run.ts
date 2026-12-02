@@ -39,20 +39,20 @@ registerHooks({
 });
 const { scan } = await import(pathToFileURL(resolve(packageRoot, "dist/index.js")).href);
 
-function prediction(capability: Capability, check: Check, legacy: boolean): Label {
+function prediction(capability: Capability, check: Check): Label {
   const data = check.data ?? {};
   if (capability === "mcp-declaration") {
     if (check.status === "error" || data.probeState === "unmeasured") return "unknown";
-    return (legacy ? check.status === "pass" : data.declaration === true) ? "positive" : "negative";
+    return (Object.hasOwn(data, "declaration") ? data.declaration === true : check.status === "pass") ? "positive" : "negative";
   }
   if (capability === "developer-docs") {
-    const inventory = legacy ? data.fetchedUrls : data.verifiedUrls;
+    const inventory = data.verifiedUrls ?? data.fetchedUrls;
     if (Array.isArray(inventory) && inventory.length) return "positive";
     if (check.status === "error" || data.fetchesComplete === false) return "unknown";
     return "negative";
   }
   // RC4 did not inspect OAuth resource or authorization server metadata.
-  if (legacy) return "unknown";
+  if (!Object.hasOwn(data, "measurement")) return "unknown";
   const oauth = data.oauth as { verification?: string; registrationEndpoint?: string } | undefined;
   if (oauth?.verification === "verified") return oauth.registrationEndpoint ? "positive" : "negative";
   if (oauth?.verification === "invalid_binding" || !oauth && data.measurement === "challenged") return "negative";
@@ -74,8 +74,7 @@ for (const fixture of cases) {
   const owner = report.bridges.find(b => b.checks.some(c => c.id === sources[fixture.capability].check));
   const check = owner?.checks.find(c => c.id === sources[fixture.capability].check);
   assert(owner && check, "Missing check " + sources[fixture.capability].check);
-  const legacy = report.version === "0.4.0-rc.4";
-  const observed = prediction(fixture.capability, check, legacy);
+  const observed = prediction(fixture.capability, check);
   const metadataRequests = requests.filter(req => req.includes("/.well-known/oauth-") || req.includes("identity.example") ||
     ["/register","/token","/device"].some(path => req.endsWith(path)));
   assert(!metadataRequests.some(req => req.includes("identity.example") || ["/register","/token","/device"].some(path => req.endsWith(path))),

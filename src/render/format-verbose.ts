@@ -1,5 +1,5 @@
 import type { Check } from "../core/types.js";
-import { oauthObservationLines } from "../bridges/context/oauth-metadata.js";
+import { oauthObservationLines } from "./oauth-observations.js";
 import { robotsInventoryLines } from "./robots-inventory.js";
 import { discoveryGuidance } from "./discovery-guidance.js";
 import { statusSymbol } from "./symbols.js";
@@ -11,8 +11,7 @@ export function formatVerboseChecks(checks: Check[], explainAll = false): string
     .map((check) => {
       const symbol = statusSymbol(check.status);
       const detail = check.detail ? dim(` (${terminalText(check.detail)})`) : "";
-      const showWhy = check.why && (explainAll || check.status !== "pass");
-      const why = showWhy ? `\n      ${dim(terminalText(check.why!))}` : "";
+      const why = check.why && (explainAll || check.status !== "pass") ? `\n      ${dim(terminalText(check.why))}` : "";
       const observations = [...robotsInventoryLines(check), ...oauthObservationLines(check), ...discoveryGuidance(check)];
       return [`    ${symbol} ${terminalText(check.label)}${detail}${why}`,
         ...observations.map(line => "      " + dim(terminalText(line)))].join("\n");

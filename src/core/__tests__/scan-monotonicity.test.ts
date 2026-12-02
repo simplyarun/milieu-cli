@@ -6,7 +6,7 @@ import type { ScanOutcome, ScanResult } from "../types.js";
 // This exercises scan() end-to-end through all five bridges and the shared
 // context, which the per-module unit tests never do.
 vi.mock("../../utils/ssrf.js", () => ({
-  validateDns: vi.fn(async () => ({ safe: true, ip: "93.184.216.34" })),
+  validateDns: vi.fn(async () => ({ safe: true, addresses: ["93.184.216.34"] })),
   isPrivateIp: vi.fn(() => false),
 }));
 
@@ -62,6 +62,22 @@ describe("scan() scoring is monotone and reproducible", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("keeps caller-owned options outside the worker", async () => {
+    vi.stubGlobal("fetch", networkStub(false));
+    const options = { maxRequests: 1, auxiliary: () => true };
+    assertOk(await scan("https://example.com", options));
+  });
+
+  it("has explanations for every check returned by a complete scan", async () => {
+    vi.stubGlobal("fetch", networkStub(true));
+    const report = await scan("https://example.com");
+    assertOk(report);
+    for (const bridge of report.bridges) {
+      expect(bridge.checks.length, bridge.name).toBeGreaterThan(0);
+      for (const check of bridge.checks) expect(check.why, check.id).toBeTruthy();
+    }
   });
 
   it("compares serialized scans when a release removes guidance from the same 401", async () => {
@@ -226,6 +242,21 @@ describe("scan() scoring is monotone and reproducible", () => {
     expect(separation.score).toBeNull();
     expect(context.checks.find(c => c.id === "context_auth_clarity")).toMatchObject({ status: "error" });
     expect(context.checks.find(c => c.id === "context_versioning_signal")).toMatchObject({ status: "pass" });
+    expect(result.overallScore).toBe(Math.round((reach.score! + standards.score! + context.score!) / 3));
+  });
+
+  it("treats a spec too large to inspect as unknown downstream, not as missing", async () => {
+    const values = Array(20_000).fill("1").join(", ");
+    const body = `openapi: 3.1.0\npaths: {}\nx-values: &values [${values}]\nx-copy: [*values, *values, *values, *values]`;
+    vi.stubGlobal("fetch", async (url: string) => url.endsWith("/openapi.yaml")
+      ? new Response(body, { headers: { "content-type": "application/yaml" } }) : new Response("", { status: 404 }));
+    const result = await scan("https://example.com", { silent: true });
+    assertOk(result);
+    const [reach, standards, separation, schema, context] = result.bridges;
+    expect(standards.checks.find(c => c.id === "openapi_spec")).toMatchObject({ status: "error", data: { measured: false } });
+    expect(schema).toMatchObject({ score: null, status: "not_evaluated" });
+    expect(separation.message).toContain("OpenAPI discovery incomplete");
+    expect(context.checks.find(c => c.id === "context_auth_clarity")).toMatchObject({ status: "error" });
     expect(result.overallScore).toBe(Math.round((reach.score! + standards.score! + context.score!) / 3));
   });
 

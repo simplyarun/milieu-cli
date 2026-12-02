@@ -1,3 +1,5 @@
+import { isRecord } from "../utils/record.js";
+import { parseScanReport, reportOrigin } from "./validate-report.js";
 import type { BridgeId, BridgeName, BridgeResult, Check, CheckStatus, ScanResult } from "./types.js";
 
 export interface DiffOptions {
@@ -5,12 +7,12 @@ export interface DiffOptions {
   originMap?: { base: string; head: string };
 }
 
-type AuthSummary = { httpStatus?: number; guidance?: string[]; challenged: boolean };
-type RouteSummary = { count: number; complete: boolean } | null;
-type Coverage = "complete" | "incomplete" | "unavailable" | "evaluated" | "not evaluated" | "schema verified" | "schema unverified";
+export type AuthSummary = { httpStatus?: number; guidance?: string[]; challenged: boolean };
+export type RouteSummary = { count: number; complete: boolean } | null;
+export type Coverage = "complete" | "incomplete" | "unavailable" | "evaluated" | "not evaluated" | "schema verified" | "schema unverified";
 
 /** Structured observations for the shareable summary. Local descriptions can contain site-provided text. */
-type FindingEvidence =
+export type FindingEvidence =
   | { kind: "status"; before: CheckStatus | null; after: CheckStatus | null }
   | { kind: "coverage"; source: "bridge" | "docs" | "linked" | "fetched" | "package"; before: Coverage; after: Coverage;
       beforeTarget?: string; afterTarget?: string }
@@ -36,7 +38,7 @@ export interface DiffFinding extends Change {
   label: string;
 }
 
-const SCAN_SETTINGS = ["timeoutMs", "maxConcurrency", "maxRequests"] as const;
+const SCAN_SETTINGS = ["timeoutMs", "maxConcurrency", "maxRequests", "deadlineMs", "registryLookup"] as const;
 
 export interface ReportDiff {
   baseOrigin: string;
@@ -45,21 +47,13 @@ export interface ReportDiff {
   headIncomplete: boolean;
   version: string;
   findings: DiffFinding[];
-  /** Numeric settings only. Counts describe execution and are not configuration changes. */
-  settingsChanges?: { setting: typeof SCAN_SETTINGS[number]; before: number | null; after: number | null }[];
+  /** Effective settings. Counts describe execution and are not configuration changes. */
+  settingsChanges?: { setting: typeof SCAN_SETTINGS[number]; before: number | boolean | null; after: number | boolean | null }[];
 }
 
 function httpUrl(raw: unknown): URL | null {
   const url = typeof raw === "string" ? URL.parse(raw) : null;
   return url && ["http:", "https:"].includes(url.protocol) && !url.username && !url.password ? url : null;
-}
-
-function origin(raw: string): string {
-  const url = httpUrl(raw);
-  if (!url || !/^https?:\/\/[^/?#\\\s]+\/?$/i.test(raw) || url.href !== url.origin + "/") {
-    throw new Error("Expected an absolute HTTP(S) origin without a path, credentials, query or fragment.");
-  }
-  return url.origin;
 }
 
 /** A local target always starts with /, an external target with an absolute URL. */
@@ -241,7 +235,7 @@ function docsChanges(base: Check, head: Check, baseOrigin: string, headOrigin: s
 }
 
 function getCheck(report: ScanResult, bridgeId: BridgeId, id: string): Check | undefined {
-  return report.bridges.find(b => b.id === bridgeId)?.checks.find(c => c.id === id);
+  return report.bridges[bridgeId - 1].checks.find(c => c.id === id);
 }
 
 function sdkLinkObservation(check: Check, scannedOrigin: string) {
@@ -286,32 +280,27 @@ function sdkLinkChanges(base: Check, head: Check, baseOrigin: string, headOrigin
 function schemaSource(report: ScanResult): string | undefined {
   const spec = getCheck(report, 2, "openapi_spec");
   if (spec?.status !== "pass") return undefined;
-  return responseTarget(spec.data?.documentUrl, spec.data?.documentHasQuery, origin(report.scannedOrigin));
+  return responseTarget(spec.data?.documentUrl, spec.data?.documentHasQuery, reportOrigin(report.scannedOrigin));
 }
 
 const openApiCapability = "openapi-description";
 type PublishedRoutes = { contract: string; complete: boolean; catalogVerified: boolean; routes: Set<string> } | { unavailable: string };
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function publishedRoutes(check: Check, report: ScanResult, scannedOrigin: string): PublishedRoutes {
+function publishedRoutes(check: Check, contract: string | undefined, scannedOrigin: string): PublishedRoutes {
   const evidence = check.data?.routeEvidence;
   const unknown = { unavailable: "Published route evidence unavailable" };
-  if (!isObject(evidence) || !Array.isArray(evidence.capabilities) || typeof evidence.complete !== "boolean") return unknown;
-  const matches = evidence.capabilities.filter(cap => isObject(cap) && cap.id === openApiCapability);
+  if (!isRecord(evidence) || !Array.isArray(evidence.capabilities) || typeof evidence.complete !== "boolean") return unknown;
+  const matches = evidence.capabilities.filter(cap => isRecord(cap) && cap.id === openApiCapability);
   if (matches.length === 0) return { unavailable: "No independently verified OpenAPI capability recorded" };
   if (matches.length !== 1 || !Array.isArray(matches[0].routes)) return unknown;
 
   // The inventory lists routes to a product capability. Independently confirm it against the Standards result.
-  const contract = schemaSource(report);
   if (!contract || check.status !== "pass" || contract !== responseTarget(check.data?.descriptionSource, false, scannedOrigin)) {
     return { unavailable: "Final OpenAPI document identity unverified" };
   }
   const routes = new Set<string>();
   for (const route of matches[0].routes) {
-    if (!isObject(route)) return unknown;
+    if (!isRecord(route)) return unknown;
     const source = responseTarget(route.source, false, scannedOrigin);
     const target = responseTarget(route.target, false, scannedOrigin);
     if (!source || !target) return unknown;
@@ -339,9 +328,9 @@ function routeDescription(observation: PublishedRoutes, other: PublishedRoutes):
   return parts.join(" · ");
 }
 
-function routeChanges(a: Check, b: Check, base: ScanResult, head: ScanResult, baseOrigin: string, headOrigin: string): Change[] {
-  const left = publishedRoutes(a, base, baseOrigin);
-  const right = publishedRoutes(b, head, headOrigin);
+function routeChanges(a: Check, b: Check, base: ReportSource, head: ReportSource): Change[] {
+  const left = publishedRoutes(a, base.schema, base.origin);
+  const right = publishedRoutes(b, head.schema, head.origin);
   let kind: Change["kind"] = "inconclusive";
   let catalogNote = "";
   if ("routes" in left && "routes" in right) {
@@ -370,22 +359,30 @@ const specContextChecks = new Set(["context_auth_clarity", "context_contact_info
 const independentChecks = new Set(["http_status", "https_available", "robots_txt", "llms_txt", "llms_full_txt",
   "markdown_negotiation", "security_txt", "context_agents_json", "context_auth_clarity", "context_rate_limit_headers"]);
 
+interface ReportSource {
+  report: ScanResult;
+  origin: string;
+  schema?: string;
+}
+
 /** Several older probes used the same fail result for a missing signal and a transport failure. */
-function measuredFailure(bridge: BridgeId, check: Check, report: ScanResult): boolean {
+function measuredFailure(bridge: BridgeId, check: Check, source: ReportSource): boolean {
+  const { report } = source;
   if (check.status !== "fail") return true;
+  if (typeof check.data?.measured === "boolean") return check.data.measured;
   if (bridge === 3) {
     const docs = getCheck(report, 3, "developer_docs")?.data;
     const llms = getCheck(report, 2, "llms_txt");
     // SDK, API and webhook checks all search the homepage, docs and llms.txt.
     // Their own fail status does not record which of those sources was unreadable.
     return getCheck(report, 1, "http_status")?.status === "pass" && docs?.fetchesComplete === true &&
-      llms !== undefined && llms.status !== "error" && measuredFailure(2, llms, report);
+      llms !== undefined && llms.status !== "error" && measuredFailure(2, llms, source);
   }
   if (bridge === 4 || check.data?.policy === "fail") return true;
   if (["json_ld", "schema_org", "meta_robots", "x_robots_tag"].includes(check.id)) {
     return getCheck(report, 1, "http_status")?.status === "pass";
   }
-  if (check.id === "context_auth_clarity") return schemaSource(report) !== undefined;
+  if (check.id === "context_auth_clarity") return source.schema !== undefined;
   const code = check.data?.statusCode;
   if (check.id === "http_status") {
     return typeof code === "number" ? code >= 400 && code <= 599 : /^HTTP [45]\d\d$/.test(check.detail ?? "");
@@ -396,28 +393,30 @@ function measuredFailure(bridge: BridgeId, check: Check, report: ScanResult): bo
     check.detail?.endsWith("(HTML response)") === true;
 }
 
-function statusChanges(bridge: BridgeResult, a: Check | undefined, b: Check | undefined, base: ScanResult, head: ScanResult): Change[] {
+function statusChanges(bridge: BridgeResult, a: Check | undefined, b: Check | undefined, base: ReportSource, head: ReportSource): Change[] {
   if (a?.status === b?.status) return [];
   const id = (b ?? a)!.id;
   const verification = `Repeat both scans with the same settings and inspect ${id} in Bridge ${bridge.id} using --verbose.`;
   const change: Change = { kind: "inconclusive", before: describe(a), after: describe(b), verification };
   if (!a || !b || a.status === "error" || b.status === "error" || a.data?.policy === "skip" || b.data?.policy === "skip") return [change];
+  // A registry-only result cannot establish a change when the other scan omitted or lost that source.
+  if (id === "openapi_spec" && [a, b].some(c => c.data?.registry === "apis.guru") &&
+      [a, b].some(c => c.data?.registryState === "disabled" || c.data?.registryState === "unavailable")) return [change];
   // Comparing scores produced from different or incomplete inputs cannot establish what the site lost.
-  if ((base.incomplete || head.incomplete) && bridge.id !== 4 && !independentChecks.has(id)) return [change];
+  if ((base.report.incomplete || head.report.incomplete) && bridge.id !== 4 && !independentChecks.has(id)) return [change];
   if (!measuredFailure(bridge.id, a, base) || !measuredFailure(bridge.id, b, head)) return [change];
   if (bridge.id === 5 && specContextChecks.has(id)) {
-    const source = schemaSource(base);
-    if (!source || source !== schemaSource(head)) return [change];
+    if (!base.schema || base.schema !== head.schema) return [change];
   }
   if (id === "standards_a2a_agent_card" || id === "context_agents_json") {
-    const left = targetKey(a.data?.url, origin(base.scannedOrigin));
-    const right = targetKey(b.data?.url, origin(head.scannedOrigin));
+    const left = targetKey(a.data?.url, base.origin);
+    const right = targetKey(b.data?.url, head.origin);
     if (!left || left !== right) return [change];
     change.target = left;
   }
   if (a.data?.probeUrl !== undefined || b.data?.probeUrl !== undefined) {
-    const left = targetKey(a.data?.probeUrl, origin(base.scannedOrigin));
-    const right = targetKey(b.data?.probeUrl, origin(head.scannedOrigin));
+    const left = targetKey(a.data?.probeUrl, base.origin);
+    const right = targetKey(b.data?.probeUrl, head.origin);
     if (!left || left !== right) return [change];
     change.target = `GET ${left}`;
   }
@@ -426,10 +425,33 @@ function statusChanges(bridge: BridgeResult, a: Check | undefined, b: Check | un
   return [change];
 }
 
-function bridgeCoverage(bridge: BridgeResult, report: ScanResult): { state: Coverage; detail: string; target?: string } {
+type CompareEvidence = (a: Check, b: Check, baseOrigin: string, headOrigin: string) => Change[];
+
+const evidenceComparators = new Map<string, CompareEvidence>([
+  ["5/context_rate_limit_headers", rateLimitChanges],
+  ["5/context_auth_legibility", authChanges],
+  ["3/developer_docs", docsChanges],
+]);
+
+function compareCheck(bridge: BridgeResult, a: Check | undefined, b: Check | undefined,
+  base: ReportSource, head: ReportSource): Change[] {
+  if (!a || !b) return statusChanges(bridge, a, b, base, head);
+  const compare = evidenceComparators.get(bridge.id + "/" + a.id);
+  if (compare) return compare(a, b, base.origin, head.origin);
+  if (bridge.id === 3 && a.id === "sdk_references") {
+    const links = sdkLinkChanges(a, b, base.origin, head.origin);
+    if (links.length) return links;
+  }
+  const changes = statusChanges(bridge, a, b, base, head);
+  if (bridge.id === 3 && a.id === "api_presence") {
+    changes.push(...routeChanges(a, b, base, head));
+  }
+  return changes;
+}
+
+function bridgeCoverage(bridge: BridgeResult, path: string | undefined): { state: Coverage; detail: string; target?: string } {
   if (bridge.status === "not_evaluated") return { state: "not evaluated", detail: "Bridge not evaluated" };
   if (bridge.id === 4) {
-    const path = schemaSource(report);
     return path ? { state: "schema verified", detail: "OpenAPI schema evaluated at " + path, target: path } :
       { state: "schema unverified", detail: "No verified parsed OpenAPI source" };
   }
@@ -438,20 +460,24 @@ function bridgeCoverage(bridge: BridgeResult, report: ScanResult): { state: Cove
 
 /** Compare observations offline. Scores, timings, prose-only changes and result ordering are ignored. */
 export function compareReports(base: ScanResult, head: ScanResult, options: DiffOptions = {}): ReportDiff {
+  base = parseScanReport(base);
+  head = parseScanReport(head);
   if (base.version !== head.version) throw new Error("Reports have different scanner versions. Rescan both with the same Milieu version.");
-  const baseOrigin = origin(base.scannedOrigin);
-  const headOrigin = origin(head.scannedOrigin);
+  const baseOrigin = reportOrigin(base.scannedOrigin);
+  const headOrigin = reportOrigin(head.scannedOrigin);
   if (options.originMap) {
-    if (origin(options.originMap.base) !== baseOrigin || origin(options.originMap.head) !== headOrigin)
+    if (reportOrigin(options.originMap.base) !== baseOrigin || reportOrigin(options.originMap.head) !== headOrigin)
       throw new Error("Origin mapping must match the exact base and head report origins, in that order.");
   } else if (baseOrigin !== headOrigin) {
     throw new Error("Reports have different scan origins. Provide an explicit origin mapping for equivalent deployments.");
   }
   const findings: DiffFinding[] = [];
-  for (const left of [...base.bridges].sort((a, b) => a.id - b.id)) {
-    const right = head.bridges.find(b => b.id === left.id)!;
-    const leftCoverage = bridgeCoverage(left, base);
-    const rightCoverage = bridgeCoverage(right, head);
+  const leftSource = { report: base, origin: baseOrigin, schema: schemaSource(base) };
+  const rightSource = { report: head, origin: headOrigin, schema: schemaSource(head) };
+  for (const [index, left] of base.bridges.entries()) {
+    const right = head.bridges[index];
+    const leftCoverage = bridgeCoverage(left, leftSource.schema);
+    const rightCoverage = bridgeCoverage(right, rightSource.schema);
     const before = leftCoverage.detail;
     const after = rightCoverage.detail;
     const coverage: FindingEvidence = { kind: "coverage", source: "bridge", before: leftCoverage.state, after: rightCoverage.state,
@@ -470,7 +496,7 @@ export function compareReports(base: ScanResult, head: ScanResult, options: Diff
     for (const id of [...new Set([...a.keys(), ...b.keys()])].sort()) {
       const baseCheck = a.get(id);
       const headCheck = b.get(id);
-      if (left.id === 4 && !schemaSource(base)) {
+      if (left.id === 4 && !leftSource.schema) {
         if (baseCheck?.status !== headCheck?.status) {
           findings.push({ ...bridge, checkId: null, label: left.name, kind: "inconclusive",
             evidence: coverage,
@@ -481,22 +507,7 @@ export function compareReports(base: ScanResult, head: ScanResult, options: Diff
         }
         continue;
       }
-      let changes: Change[];
-      if (baseCheck && headCheck && left.id === 5 && id === "context_rate_limit_headers") {
-        changes = rateLimitChanges(baseCheck, headCheck, baseOrigin, headOrigin);
-      } else if (baseCheck && headCheck && left.id === 5 && id === "context_auth_legibility") {
-        changes = authChanges(baseCheck, headCheck, baseOrigin, headOrigin);
-      } else if (baseCheck && headCheck && left.id === 3 && id === "developer_docs") {
-        changes = docsChanges(baseCheck, headCheck, baseOrigin, headOrigin);
-      } else if (baseCheck && headCheck && left.id === 3 && id === "sdk_references") {
-        changes = sdkLinkChanges(baseCheck, headCheck, baseOrigin, headOrigin);
-        if (changes.length === 0) changes = statusChanges(left, baseCheck, headCheck, base, head);
-      } else {
-        changes = statusChanges(left, baseCheck, headCheck, base, head);
-        if (baseCheck && headCheck && left.id === 3 && id === "api_presence") {
-          changes.push(...routeChanges(baseCheck, headCheck, base, head, baseOrigin, headOrigin));
-        }
-      }
+      const changes = compareCheck(left, baseCheck, headCheck, leftSource, rightSource);
       for (const change of changes) findings.push({ ...bridge, checkId: id, label: (headCheck ?? baseCheck)!.label,
         evidence: { kind: "status", before: baseCheck?.status ?? null, after: headCheck?.status ?? null }, ...change });
     }

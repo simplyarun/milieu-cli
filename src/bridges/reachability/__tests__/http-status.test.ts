@@ -25,3 +25,9 @@ describe("checkHttpStatus", () => {
     expect(check.detail).toContain("budget");
   });
 });
+
+it("preserves the observed status when the homepage exceeds the inspection limit", () => {
+  const result = checkHttpStatus({ ok: false, error: { kind: "body_too_large", statusCode: 200,
+    message: "Too large", url: "https://example.com" } });
+  expect(result).toMatchObject({ status: "partial", data: { statusCode: 200, errorKind: "body_too_large" } });
+});

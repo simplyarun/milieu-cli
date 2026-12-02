@@ -1,10 +1,12 @@
-import type { Check } from "../../core/types.js";
+import type { Check, HttpErrorKind } from "../../core/types.js";
+import { transportFailureAt } from "./http-status.js";
 import { httpGet } from "../../utils/http-client.js";
 
 export interface HttpsCheckResult {
   check: Check;
   abort: boolean;
   abortReason?: string;
+  transportFailure?: HttpErrorKind;
 }
 
 const ABORT_ERRORS = new Set(["dns", "connection_refused", "ssl_error", "ssrf_blocked"]);
@@ -19,12 +21,14 @@ export async function checkHttps(
   domain: string,
   timeout?: number,
 ): Promise<HttpsCheckResult> {
-  const result = await httpGet("https://" + domain, {
+  const url = "https://" + domain;
+  const result = await httpGet(url, {
     method: "HEAD",
+    maxRedirects: 0,
     timeout,
   });
 
-  if (result.ok || result.response) {
+  if (result.ok || result.response || result.error.kind === "http_error" || result.error.statusCode !== undefined) {
     return {
       check: {
         id: "https_available",
@@ -62,5 +66,6 @@ export async function checkHttps(
     },
     abort,
     abortReason: abort ? kind : undefined,
+    transportFailure: transportFailureAt(result, url),
   };
 }

@@ -115,6 +115,18 @@ describe("checkErrorSchemas", () => {
   });
 });
 
+it("grades a default error response when an operation has no explicit 4xx", () => {
+  const typed = { content: { "application/json": { schema: { type: "object" } } } };
+  const spec = { paths: { "/list": { get: { responses: { "200": {}, default: typed } } },
+    "/other": { get: { responses: { "400": {}, default: typed } } } } };
+  expect(checkErrorSchemas(spec)).toMatchObject({ status: "partial", data: { total4xx: 1, totalDefault: 1, defaultWithSchema: 1, withSchema: 1 } });
+});
+
+it("leaves unsupported schema compositions unmeasured across type and field checks", () => {
+  const spec = { paths: { "/list": { post: { requestBody: { content: { "application/json": { schema: { allOf: [{ type: "object" }] } } } } } } } };
+  for (const check of [checkSchemaTypes, checkRequiredFields, checkDescriptions]) expect(check(spec).status).toBe("error");
+});
+
 describe("checkRequiredFields", () => {
   it("returns pass when all request body schemas declare required", () => {
     const spec: ParsedOpenApiSpec = {
@@ -122,8 +134,8 @@ describe("checkRequiredFields", () => {
     };
     expect(checkRequiredFields(spec).status).toBe("pass");
   });
-  it("returns pass when no request body schemas have properties", () => {
-    expect(checkRequiredFields({ paths: { "/health": { get: {} } } }).status).toBe("pass");
+  it("is unmeasured when no request body schemas have properties", () => {
+    expect(checkRequiredFields({ paths: { "/health": { get: {} } } }).status).toBe("error");
   });
   it("returns fail when no schemas declare required", () => {
     const spec: ParsedOpenApiSpec = {
@@ -131,20 +143,30 @@ describe("checkRequiredFields", () => {
     };
     expect(checkRequiredFields(spec).status).toBe("fail");
   });
-  it("returns pass for undefined spec (no schemas to evaluate)", () => {
-    expect(checkRequiredFields(undefined).status).toBe("pass");
+  it("is unmeasured for undefined spec (no schemas to evaluate)", () => {
+    expect(checkRequiredFields(undefined).status).toBe("error");
   });
 });
 
 describe("checkDescriptions", () => {
+  it("counts a shared parameter once per path and preserves distinct overrides", () => {
+    const inherited = { in: "path", name: "id", description: "Item" };
+    const spec = { paths: {
+      "/a/{id}": { parameters: [inherited], get: {}, patch: {},
+        put: { parameters: [{ in: "path", name: "id", description: " " }] } },
+      "/b/{id}": { parameters: [inherited], get: {} },
+    } };
+    expect(checkDescriptions(spec)).toMatchObject({ status: "partial", data: { sampled: 3, withDescription: 2 } });
+  });
+
   it("returns pass when >=80% of sampled fields have descriptions", () => {
     const spec: ParsedOpenApiSpec = {
       paths: { "/users": { get: { parameters: [{ name: "id", in: "path", description: "User ID" }, { name: "limit", in: "query", description: "Page size" }] } } },
     };
     expect(checkDescriptions(spec).status).toBe("pass");
   });
-  it("returns pass when no parameters or properties to evaluate", () => {
-    expect(checkDescriptions({ paths: { "/health": { get: {} } } }).status).toBe("pass");
+  it("is unmeasured when no parameters or properties to evaluate", () => {
+    expect(checkDescriptions({ paths: { "/health": { get: {} } } }).status).toBe("error");
   });
   it("returns fail when <40% have descriptions", () => {
     const spec: ParsedOpenApiSpec = {
@@ -152,7 +174,16 @@ describe("checkDescriptions", () => {
     };
     expect(checkDescriptions(spec).status).toBe("fail");
   });
-  it("returns pass for undefined spec (no fields to evaluate)", () => {
-    expect(checkDescriptions(undefined).status).toBe("pass");
+  it("is unmeasured for undefined spec (no fields to evaluate)", () => {
+    expect(checkDescriptions(undefined).status).toBe("error");
   });
+});
+
+it("counts an explicit type on a composed schema without attributing composed fields", () => {
+  const spec = { paths: { "/list": { post: { requestBody: { content: { "application/json": {
+    schema: { type: "object", allOf: [{ type: "object" }] },
+  } } } } } } };
+  expect(checkSchemaTypes(spec).status).toBe("pass");
+  expect(checkRequiredFields(spec).status).toBe("error");
+  expect(checkDescriptions(spec).status).toBe("error");
 });

@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import type { HttpResponse } from "../../core/types.js";
 
 // Mock validateDns and resolveRedirectUrl
 vi.mock("../ssrf.js", () => ({
@@ -71,7 +70,7 @@ function mockResponse(options: {
 
 describe("SSRF connection pinning", () => {
   it("pinnedLookup resolves ANY hostname to the validated IP (defeats DNS rebinding)", () => {
-    const lookup = pinnedLookup("93.184.216.34");
+    const lookup = pinnedLookup(["93.184.216.34"]);
     const cb = vi.fn();
     // A rebinding attacker would return a private IP here on the second lookup.
     lookup("rebind.evil.example", {}, cb);
@@ -79,7 +78,7 @@ describe("SSRF connection pinning", () => {
   });
 
   it("pinnedLookup reports family 6 for an IPv6 address", () => {
-    const lookup = pinnedLookup("2606:2800:220:1:248:1893:25c8:1946");
+    const lookup = pinnedLookup(["2606:2800:220:1:248:1893:25c8:1946"]);
     const cb = vi.fn();
     lookup("example.com", {}, cb);
     expect(cb).toHaveBeenCalledWith(null, "2606:2800:220:1:248:1893:25c8:1946", 6);
@@ -127,12 +126,13 @@ describe("scan request context", () => {
   beforeEach(() => {
     fetchSpy = vi.fn();
     vi.stubGlobal("fetch", fetchSpy);
-    mockValidateDns.mockResolvedValue({ safe: true, ip: "93.184.216.34" });
+    mockValidateDns.mockResolvedValue({ safe: true, addresses: ["93.184.216.34"] });
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.clearAllMocks();
+    vi.useRealTimers();
   });
 
   it("returns request_budget_exhausted through httpGet once the budget is spent", async () => {
@@ -153,8 +153,11 @@ describe("scan request context", () => {
     // A timeout is retriable; with budget for both attempts, the retry
     // consumes a second slot — proving retries are charged.
     fetchSpy.mockRejectedValue(new DOMException("The operation timed out", "TimeoutError"));
+    vi.useFakeTimers();
     await runWithScanRequestContext({ maxRequests: 2 }, async () => {
-      const result = await httpGet("https://example.com/a", { timeout: 50 });
+      const request = httpGet("https://example.com/a", { timeout: 50 });
+      await vi.advanceTimersByTimeAsync(2000);
+      const result = await request;
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.error.kind).toBe("timeout");
@@ -208,6 +211,47 @@ describe("scan request context", () => {
     }
   });
 
+  it("cancels both an active request and its queued sibling without starting a second fetch", async () => {
+    const controller = new AbortController();
+    const entered = Promise.withResolvers<void>();
+    fetchSpy.mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+      entered.resolve();
+      init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true });
+    }));
+    await runWithScanRequestContext({ maxConcurrency: 1, signal: controller.signal }, async () => {
+      const first = httpGet("https://example.com/a");
+      await entered.promise;
+      const second = httpGet("https://example.com/b");
+      controller.abort();
+      const results = await Promise.all([first, second]);
+      expect(results.every(result => !result.ok)).toBe(true);
+      expect(fetchSpy).toHaveBeenCalledOnce();
+      expect(getScanRequestStats()).toMatchObject({ started: 1, denied: 0 });
+    });
+  });
+
+  it("interrupts retry backoff without sending a second request", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    fetchSpy.mockResolvedValueOnce(mockResponse({ status: 503 }));
+    await runWithScanRequestContext({ signal: controller.signal }, async () => {
+      const request = httpGet("https://example.com");
+      await vi.advanceTimersByTimeAsync(50);
+      controller.abort();
+      expect((await request).ok).toBe(false);
+      expect(fetchSpy).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("reuses the dispatcher across reads of the same validated origin", async () => {
+    fetchSpy.mockImplementation(() => Promise.resolve(mockResponse({ body: "ok" })));
+    await runWithScanRequestContext({}, async () => {
+      await httpGet("https://example.com/a");
+      await httpGet("https://example.com/b");
+      expect(fetchSpy.mock.calls[0][1].dispatcher).toBe(fetchSpy.mock.calls[1][1].dispatcher);
+    });
+  });
+
   it("shares one DNS cache across all requests in a scan context", async () => {
     // Fresh Response per call — a body stream can only be read once, and 4xx
     // bodies are now read to capture the failure response.
@@ -234,11 +278,13 @@ describe("httpGet", () => {
     vi.stubGlobal("fetch", fetchSpy);
 
     // Default: DNS is safe
-    mockValidateDns.mockResolvedValue({ safe: true, ip: "93.184.216.34" });
+    mockValidateDns.mockResolvedValue({ safe: true, addresses: ["93.184.216.34"] });
   });
 
   afterEach(() => {
-    vi.restoreAllMocks();
+    vi.resetAllMocks();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
   });
 
   // -----------------------------------------------------------------------
@@ -246,11 +292,14 @@ describe("httpGet", () => {
   // -----------------------------------------------------------------------
   describe("error classification", () => {
     it("returns kind 'timeout' on DOMException TimeoutError", async () => {
+      vi.useFakeTimers();
       const err = new DOMException("The operation was aborted", "TimeoutError");
       // Both initial and retry attempt time out
       fetchSpy.mockRejectedValueOnce(err).mockRejectedValueOnce(err);
 
-      const result = await httpGet("https://example.com");
+      const request = httpGet("https://example.com");
+      await vi.advanceTimersByTimeAsync(2000);
+      const result = await request;
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.error.kind).toBe("timeout");
@@ -270,17 +319,43 @@ describe("httpGet", () => {
     });
 
     it("returns kind 'connection_refused' on ECONNREFUSED", async () => {
+      vi.useFakeTimers();
       const err = new TypeError("fetch failed");
       (err as any).cause = { code: "ECONNREFUSED" };
       // Both initial and retry attempt fail
       fetchSpy.mockRejectedValueOnce(err).mockRejectedValueOnce(err);
 
-      const result = await httpGet("https://example.com");
+      const request = httpGet("https://example.com");
+      await vi.advanceTimersByTimeAsync(2000);
+      const result = await request;
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.error.kind).toBe("connection_refused");
       }
     }, 10_000);
+
+    it.each([
+      ["ETIMEDOUT", "timeout"], ["UND_ERR_CONNECT_TIMEOUT", "timeout"], ["ECONNRESET", "network_error"],
+      ["UNABLE_TO_GET_ISSUER_CERT", "ssl_error"], ["UNRECOGNIZED", "unknown"],
+    ])("classifies the underlying socket error %s", async (code, kind) => {
+      fetchSpy.mockRejectedValueOnce(new TypeError("fetch failed", { cause: { code } }));
+      const result = await httpGet("https://example.com", { retry: false });
+      expect(result).toMatchObject({ ok: false, error: { kind, message: expect.stringContaining(code) } });
+    });
+
+    it("does not retry POST requests by default", async () => {
+      fetchSpy.mockResolvedValueOnce(mockResponse({ status: 503 }));
+      const result = await httpGet("https://example.com", { method: "POST", body: "{}" });
+      expect(result).toMatchObject({ ok: false, error: { statusCode: 503 } });
+      expect(fetchSpy).toHaveBeenCalledOnce();
+    });
+
+    it("honors a declared charset in text responses", async () => {
+      fetchSpy.mockResolvedValueOnce(new Response(new Uint8Array([99, 97, 102, 233]), {
+        headers: { "content-type": "text/plain; charset=iso-8859-1" },
+      }));
+      expect(await httpGet("https://example.com")).toMatchObject({ ok: true, body: "café" });
+    });
 
     it("returns kind 'ssl_error' on CERT_HAS_EXPIRED", async () => {
       const err = new TypeError("fetch failed");
@@ -297,8 +372,7 @@ describe("httpGet", () => {
     it("returns kind 'ssrf_blocked' when validateDns returns safe:false", async () => {
       mockValidateDns.mockResolvedValueOnce({
         safe: false,
-        error: "Hostname resolves to private address 127.0.0.1",
-        ip: "127.0.0.1",
+        reason: "ssrf_blocked", error: "Hostname resolves to a restricted address",
       });
 
       const result = await httpGet("https://evil.example.com");
@@ -311,7 +385,7 @@ describe("httpGet", () => {
     it("returns kind 'dns' when validateDns returns DNS resolution failure", async () => {
       mockValidateDns.mockResolvedValueOnce({
         safe: false,
-        error: "DNS resolution failed: ENOTFOUND",
+        reason: "dns", error: "DNS resolution failed: ENOTFOUND",
       });
 
       const result = await httpGet("https://nonexistent.example.com");
@@ -333,9 +407,8 @@ describe("httpGet", () => {
 
     it.each(["file:///example.txt", "https://user:pass@example.com"])(
       "rejects unsupported URLs before DNS: %s", async (url) => {
-        const callsBefore = mockValidateDns.mock.calls.length;
         expect((await httpGet(url)).ok).toBe(false);
-        expect(mockValidateDns).toHaveBeenCalledTimes(callsBefore);
+        expect(mockValidateDns).not.toHaveBeenCalled();
         expect(fetchSpy).not.toHaveBeenCalled();
       },
     );
@@ -430,7 +503,10 @@ describe("httpGet", () => {
         .mockResolvedValueOnce(mockResponse({ status: 500, statusText: "Server Error" }))
         .mockResolvedValueOnce(mockResponse({ status: 500, statusText: "Server Error" }));
 
-      const result = await httpGet("https://example.com", { timeout: 1000 });
+      vi.useFakeTimers();
+      const request = httpGet("https://example.com", { timeout: 1000 });
+      await vi.advanceTimersByTimeAsync(2000);
+      const result = await request;
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.error.kind).toBe("http_error");
@@ -445,12 +521,12 @@ describe("httpGet", () => {
   // Bot protection tests
   // -----------------------------------------------------------------------
   describe("bot protection detection", () => {
-    it("returns kind 'bot_protected' for 403 with cloudflare server header", async () => {
+    it("returns kind 'bot_protected' for 403 with a challenge header", async () => {
       fetchSpy.mockResolvedValueOnce(
         mockResponse({
           status: 403,
           statusText: "Forbidden",
-          headers: { server: "cloudflare" },
+          headers: { server: "cloudflare", "cf-mitigated": "challenge" },
         }),
       );
 
@@ -462,7 +538,7 @@ describe("httpGet", () => {
       }
     });
 
-    it("returns kind 'bot_protected' for 403 with cf-ray header", async () => {
+    it("preserves ordinary 403 responses behind a CDN", async () => {
       fetchSpy.mockResolvedValueOnce(
         mockResponse({
           status: 403,
@@ -474,7 +550,7 @@ describe("httpGet", () => {
       const result = await httpGet("https://protected.example.com");
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.error.kind).toBe("bot_protected");
+        expect(result.error.kind).toBe("http_error");
       }
     });
 
@@ -496,7 +572,7 @@ describe("httpGet", () => {
         mockResponse({
           status: 503,
           statusText: "Service Unavailable",
-          headers: { server: "cloudflare" },
+          headers: { server: "cloudflare", "cf-mitigated": "challenge" },
         }),
       );
 
@@ -605,11 +681,10 @@ describe("httpGet", () => {
 
       // First hop is safe, second (redirect target) is blocked
       mockValidateDns
-        .mockResolvedValueOnce({ safe: true, ip: "93.184.216.34" })
+        .mockResolvedValueOnce({ safe: true, addresses: ["93.184.216.34"] })
         .mockResolvedValueOnce({
           safe: false,
-          error: "Hostname resolves to private address 10.0.0.1",
-          ip: "10.0.0.1",
+          reason: "ssrf_blocked", error: "Hostname resolves to a restricted address",
         });
 
       fetchSpy.mockResolvedValueOnce(
@@ -640,11 +715,14 @@ describe("httpGet", () => {
     });
 
     it("retries once on 500 and returns success on second attempt", async () => {
+      vi.useFakeTimers();
       fetchSpy
         .mockResolvedValueOnce(mockResponse({ status: 500, statusText: "Server Error" }))
         .mockResolvedValueOnce(mockResponse({ status: 200, body: "Recovered" }));
 
-      const result = await httpGet("https://example.com");
+      const request = httpGet("https://example.com");
+      await vi.advanceTimersByTimeAsync(2000);
+      const result = await request;
       expect(result.ok).toBe(true);
       if (result.ok) {
         expect(result.body).toBe("Recovered");
@@ -653,18 +731,33 @@ describe("httpGet", () => {
     }, 10_000);
 
     it("retries once on timeout and returns success on second attempt", async () => {
+      vi.useFakeTimers();
       const timeoutErr = new DOMException("The operation was aborted", "TimeoutError");
       fetchSpy
         .mockRejectedValueOnce(timeoutErr)
         .mockResolvedValueOnce(mockResponse({ status: 200, body: "Recovered" }));
 
-      const result = await httpGet("https://example.com");
+      const request = httpGet("https://example.com");
+      await vi.advanceTimersByTimeAsync(2000);
+      const result = await request;
       expect(result.ok).toBe(true);
       if (result.ok) {
         expect(result.body).toBe("Recovered");
       }
       expect(fetchSpy).toHaveBeenCalledTimes(2);
     }, 10_000);
+
+    it("gives a binary retry a fresh hop signal while respecting the caller signal", async () => {
+      vi.useFakeTimers();
+      const controller = new AbortController();
+      fetchSpy.mockRejectedValueOnce(new DOMException("timed out", "TimeoutError"))
+        .mockResolvedValueOnce(mockResponse({ body: "ok" }));
+      const request = httpGetBytes("https://example.com", { signal: controller.signal });
+      await vi.advanceTimersByTimeAsync(2000);
+      const result = await request;
+      expect(result.ok && new TextDecoder().decode(result.body)).toBe("ok");
+      expect(fetchSpy.mock.calls[0][1].signal).not.toBe(fetchSpy.mock.calls[1][1].signal);
+    });
 
     it("does NOT retry on 404", async () => {
       fetchSpy.mockResolvedValueOnce(
@@ -679,7 +772,7 @@ describe("httpGet", () => {
     it("does NOT retry on dns failure", async () => {
       mockValidateDns.mockResolvedValueOnce({
         safe: false,
-        error: "DNS resolution failed: ENOTFOUND",
+        reason: "dns", error: "DNS resolution failed: ENOTFOUND",
       });
 
       const result = await httpGet("https://nonexistent.invalid");
@@ -694,8 +787,7 @@ describe("httpGet", () => {
     it("does NOT retry on ssrf_blocked", async () => {
       mockValidateDns.mockResolvedValueOnce({
         safe: false,
-        error: "Hostname resolves to private address 127.0.0.1",
-        ip: "127.0.0.1",
+        reason: "ssrf_blocked", error: "Hostname resolves to a restricted address",
       });
 
       const result = await httpGet("https://evil.example.com");
@@ -738,7 +830,7 @@ describe("httpGet", () => {
       expect(fetchSpy).toHaveBeenCalledTimes(1);
       const callArgs = fetchSpy.mock.calls[0];
       const requestOptions = callArgs[1];
-      expect(requestOptions.headers["User-Agent"]).toBe(`milieu-cli/${getVersion()}`);
+      expect(requestOptions.headers["User-Agent"]).toBe(`milieu-cli/${getVersion()} (+https://github.com/simplyarun/milieu-cli)`);
       // Never ship the stale hardcoded 0.1.0 again.
       expect(requestOptions.headers["User-Agent"]).not.toBe("milieu-cli/0.1.0");
     });
@@ -757,6 +849,11 @@ describe("httpGet", () => {
   // Body size limit test
   // -----------------------------------------------------------------------
   describe("body size limits", () => {
+    it("uses a Unicode byte-order mark over a conflicting charset", async () => {
+      fetchSpy.mockResolvedValueOnce(mockResponse({ headers: { "content-type": "text/plain; charset=windows-1252" }, body: "\ufeffguide ✓" }));
+      expect(await httpGet("https://example.com")).toMatchObject({ ok: true, body: "guide ✓" });
+    });
+
     it("returns body_too_large when Content-Length exceeds maxBodyBytes", async () => {
       fetchSpy.mockResolvedValueOnce(
         mockResponse({

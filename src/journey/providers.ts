@@ -1,5 +1,7 @@
-import { budgets, JourneyFault, type Message, type ModelBackend, type ModelIdentity } from "./contracts.js";
+import { redactLiteral, budgets, JourneyFault, type Message, type ModelBackend, type ModelIdentity } from "./contracts.js";
 import { decisionSchema, parseDecision, readDecisionContent } from "./decision.js";
+
+import { isRecord } from "../utils/record.js";
 
 type ProviderName = "ollama" | "openai";
 type Fetch = typeof globalThis.fetch;
@@ -7,16 +9,12 @@ type Fields = Record<string, unknown>;
 
 const ollama = "http://127.0.0.1:11434/api";
 const openai = "https://api.openai.com/v1/chat/completions";
-const record = (value: unknown): Fields => value !== null && typeof value === "object" && !Array.isArray(value)
-  ? value as Fields : {};
+const record = (value: unknown): Fields => isRecord(value) ? value : {};
 
-function redact(text: string, key: string | undefined): string {
-  return key ? text.replaceAll(key, "[REDACTED]") : text;
-}
 
 /** Redact at the CLI output boundary too, including pre-adapter validation errors. */
 export function redactCredential(text: string): string {
-  return redact(text, process.env.OPENAI_API_KEY?.trim());
+  return redactLiteral(text, process.env.OPENAI_API_KEY?.trim());
 }
 
 function providerName(name: string): ProviderName {
@@ -108,12 +106,16 @@ export async function createProvider(
     const selected = installed(await inventory(fetcher, signal), requested);
     identity.resolved.push(selected.name);
     identity.digest = selected.digest;
+    // Allow roughly two UTF-8 bytes per token, plus space for the decision.
+    const contextTokens = Math.ceil(budgets.historyBytes / 2) + budgets.outputTokens;
+    const settings = { contextTokens, temperature: 0, seed: 0 };
+    identity.settings = settings;
     return {
-      identity, redact: redactCredential,
+      identity, credentialForRedaction: () => process.env.OPENAI_API_KEY?.trim(),
       async decide(messages, turnSignal) {
         const response = await requestJson(fetcher, ollama + "/chat", turnSignal, {
           model: selected.name, messages, stream: false, format: decisionSchema,
-          options: { num_predict: budgets.outputTokens },
+          options: { num_predict: budgets.outputTokens, num_ctx: contextTokens, temperature: settings.temperature, seed: settings.seed },
         });
         if (response.done_reason === "length") throw new JourneyFault("MODEL_TRUNCATED");
         if (response.done !== true) throw new JourneyFault("MODEL_PROTOCOL");
@@ -126,16 +128,19 @@ export async function createProvider(
     };
   }
   const key = requireKey();
+  // These non-reasoning snapshot families support temperature sampling.
+  if (/^gpt-4(?:o|\.1)(?:-|$)/u.test(requested)) identity.settings = { temperature: 0 };
   let missingIdentity = false;
   return {
-    identity, redact: text => redact(text, key),
+    identity, credentialForRedaction: () => key,
     async decide(messages, turnSignal) {
       const response = await requestJson(fetcher, openai, turnSignal, {
         model: requested, messages, store: false, max_completion_tokens: budgets.outputTokens,
+        ...identity.settings,
         response_format: { type: "json_schema", json_schema: { name: "journey_decision", strict: true, schema: decisionSchema } },
       }, key);
       // Missing identity on any completed call makes the run incomparable.
-      if (!validModel(response.model) || redact(response.model, key) !== response.model) {
+      if (!validModel(response.model) || redactLiteral(response.model, key) !== response.model) {
         missingIdentity = true;
         identity.resolved.length = 0;
       } else if (!missingIdentity && !identity.resolved.includes(response.model)) {

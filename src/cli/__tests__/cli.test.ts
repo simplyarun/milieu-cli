@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // --- Hoisted mocks (available in vi.mock factories) ---
@@ -10,9 +12,7 @@ vi.mock("../../core/scan.js", () => ({
   scan: mockScan,
 }));
 
-vi.mock("../../core/version.js", () => ({
-  getVersion: vi.fn(() => "0.1.0"),
-}));
+import { getVersion } from "../../core/version.js";
 
 vi.mock("../../render/format-scan.js", () => ({
   formatScanOutput: mockFormatScanOutput,
@@ -129,10 +129,19 @@ describe("CLI", () => {
     }
 
     const output = stdoutSpy.mock.calls.map((c: unknown[]) => String(c[0])).join("");
-    expect(output).toContain("0.1.0");
+    expect(output.trim()).toBe(getVersion());
   });
 
   // Test 3 (CLI-06): invalid URL writes error to stderr and sets exitCode 1
+  it("exits nonzero and preserves the reachability report on abort", async () => {
+    const report = structuredClone(mockScanResult);
+    Object.assign(report.bridges[0], { abort: true, abortReason: "dns" });
+    mockScan.mockResolvedValueOnce(report);
+    await createProgram().parseAsync(["node", "milieu", "scan", "example.com", "--json"]);
+    expect(process.exitCode).toBe(1);
+    expect(JSON.parse(String(stdoutSpy.mock.calls[0][0])).bridges[0].abortReason).toBe("dns");
+  });
+
   it("invalid URL writes error to stderr and sets exitCode 1", async () => {
     mockScan.mockResolvedValueOnce({
       ok: false,
@@ -201,7 +210,7 @@ describe("CLI", () => {
   // Test 7 (CLI-03): --threshold 80 sets exitCode 1 when overallScore < 80
   it.each([
     ["--threshold", "typo"], ["--threshold", ""], ["--threshold", "101"],
-    ["--timeout", "0"], ["--timeout", "Infinity"],
+    ["--timeout", "0"], ["--timeout", "Infinity"], ["--timeout", "1e3"], ["--deadline", "1e3"],
   ])("rejects invalid %s %j with a machine-readable error", async (flag, value) => {
     await createProgram().parseAsync(["node", "milieu", "scan", "example.com", "--json", flag, value]);
     expect(mockScan).not.toHaveBeenCalled();
@@ -287,7 +296,7 @@ describe("CLI", () => {
     expect(parsed.ok).toBe(false);
     expect(parsed.error.kind).toBe("invalid_url");
     expect(parsed.error.message).toContain("Invalid URL");
-    expect(parsed.version).toBe("0.1.0");
+    expect(parsed.version).toBe(getVersion());
     expect(process.exitCode).toBe(1);
     // Error should go to stdout (not stderr) in JSON mode
     const stderrOutput = stderrSpy.mock.calls.map((c: unknown[]) => String(c[0])).join("");
@@ -321,6 +330,34 @@ describe("CLI", () => {
     );
     // robots_txt has status "fail", so why should contain the fail-specific text
     expect(robotsCheck.why).toContain("no guidance");
+  });
+
+  it("passes --deadline and --no-registry-lookup to scan()", async () => {
+    await createProgram().parseAsync(["node", "milieu", "scan", "example.com", "--quiet", "--deadline", "30000", "--no-registry-lookup"]);
+    expect(mockScan).toHaveBeenCalledWith("example.com", expect.objectContaining({ deadlineMs: 30_000, registryLookup: false }));
+  });
+
+  it("enables the registry lookup by default", async () => {
+    await createProgram().parseAsync(["node", "milieu", "scan", "example.com", "--quiet"]);
+    expect(mockScan).toHaveBeenCalledWith("example.com", expect.objectContaining({ registryLookup: true }));
+  });
+
+  it("--no-color strips terminal styling from the report", async () => {
+    mockFormatScanOutput.mockReturnValueOnce("\u001b[31mformatted\u001b[39m output");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await createProgram().parseAsync(["node", "milieu", "scan", "example.com", "--no-color"]);
+    expect(log).toHaveBeenCalledWith("formatted output");
+    log.mockRestore();
+  });
+
+  it.each([
+    [["--pretty"], "--pretty requires --json"],
+    [["--explain-all"], "--explain-all requires --verbose"],
+  ])("rejects %j as a usage error before scanning", async (flags, message) => {
+    await createProgram().parseAsync(["node", "milieu", "scan", "example.com", ...flags]);
+    expect(mockScan).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+    expect(stderrSpy.mock.calls.map((c: unknown[]) => String(c[0])).join("")).toBe(`Error: ${message}\n`);
   });
 
   it("--require-complete rejects a skipped bridge even when the score meets the threshold", async () => {
@@ -362,9 +399,12 @@ describe("scan request-limit flags", () => {
 describe("scan request-limit flag validation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
     process.exitCode = undefined as unknown as number;
     mockScan.mockImplementation(() => Promise.resolve(structuredClone(mockScanResult)));
   });
+
+  afterEach(() => { vi.restoreAllMocks(); process.exitCode = undefined; });
 
   it("rejects non-numeric --max-requests before scanning", async () => {
     const program = buildProgram().exitOverride();
@@ -378,5 +418,44 @@ describe("scan request-limit flag validation", () => {
     await program.parseAsync(["node", "milieu", "scan", "https://example.com", "--quiet", "--max-concurrency", "0"]);
     expect(process.exitCode).toBe(1);
     expect(mockScan).not.toHaveBeenCalled();
+  });
+});
+
+describe("built CLI usage errors", () => {
+  const cli = resolve(process.env.MILIEU_TEST_INSTALLED_CLI ?? "dist/cli/index.js");
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", timeout: 15_000 });
+
+  it.each([
+    [["scan", "--json"], "missing required argument 'url'"],
+    [["scna", "--json"], "unknown command 'scna'"],
+    [["--bogus", "--json"], "unknown option '--bogus'"],
+  ])("writes one usage_error document for %j", (args, message) => {
+    const result = run(...args);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toBe("");
+    const { error } = JSON.parse(result.stdout);
+    expect(error).toMatchObject({ kind: "usage_error", message: expect.stringMatching(new RegExp(`^${message}`)) });
+    expect(error.message).not.toContain("\n");
+  });
+
+  it("prefixes a terminal usage error once", () => {
+    const result = run("scan");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toBe("Error: missing required argument 'url'\n");
+  });
+
+  it.each([["--help"], ["--version"], ["help", "scan"]])("exits 0 for %j", (...args) => {
+    const result = run(...args);
+    expect(result.status).toBe(0);
+    expect(result.stdout).not.toBe("");
+    expect(result.stderr).toBe("");
+  });
+
+  it("writes usage to stderr for a bare invocation", () => {
+    const result = run();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/^Usage: milieu/);
+    expect(result.stderr).not.toContain("Error:");
+    expect(result.stdout).toBe("");
   });
 });

@@ -4,7 +4,6 @@ import {
   AI_CRAWLERS,
 } from "../crawler-policy.js";
 import { parseRobotsTxt } from "../robots-parser.js";
-import type { Check } from "../../../core/types.js";
 
 describe("evaluateCrawlerPolicies", () => {
   it("returns 6 checks with pass when no groups exist", () => {
@@ -97,6 +96,16 @@ describe("evaluateCrawlerPolicies", () => {
     expect(evaluateCrawlerPolicies(parsed).find(c => c.id === "crawler_policy_gptbot")?.status).toBe("fail");
   });
 
+  it.each([
+    ["Disallow: /\nAllow: /", "pass"],
+    ["Allow: /\nDisallow: /", "pass"],
+    ["Disallow: /$", "partial"],
+    ["Disallow: /\nAllow: /$", "partial"],
+  ])("resolves site policy for %s", (rules, status) => {
+    const parsed = parseRobotsTxt("User-agent: *\n" + rules);
+    expect(evaluateCrawlerPolicies(parsed).every(check => check.status === status)).toBe(true);
+  });
+
   it("check ids follow pattern crawler_policy_{id}", () => {
     const parsed = parseRobotsTxt("");
     const checks = evaluateCrawlerPolicies(parsed);
@@ -104,8 +113,8 @@ describe("evaluateCrawlerPolicies", () => {
       "crawler_policy_gptbot",
       "crawler_policy_claudebot",
       "crawler_policy_ccbot",
-      "crawler_policy_googlebot",
-      "crawler_policy_bingbot",
+      "crawler_policy_google_extended",
+      "crawler_policy_applebot_extended",
       "crawler_policy_perplexitybot",
     ]);
   });
@@ -117,8 +126,8 @@ describe("evaluateCrawlerPolicies", () => {
       "GPTBot Policy",
       "ClaudeBot Policy",
       "CCBot Policy",
-      "Googlebot Policy",
-      "Bingbot Policy",
+      "Google-Extended Policy",
+      "Applebot-Extended Policy",
       "PerplexityBot Policy",
     ]);
   });

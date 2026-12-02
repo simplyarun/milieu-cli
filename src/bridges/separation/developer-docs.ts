@@ -1,12 +1,13 @@
-import type { Check, ContentSource, HttpResponse, HttpSuccess } from "../../core/types.js";
+import { isMarkdownMediaType, mediaType } from "../../utils/http-types.js";
+import type { Check, HttpResponse, HttpSuccess } from "../../core/types.js";
 import { classifyDoc, completeRepresentation, DOC_PATHS, docFetchFor, docPathMatches, isDeveloperDocsLink,
-  readDocument, safeUrl, type DocFetch, type PublishedSources } from "./published-routes.js";
-import { boundedDocGet, DOCS_BODY_LIMIT, discoverDocsFormats } from "./docs-discovery.js";
+  readDocument, relatedHost, safeUrl, type DiscoverySource, type DocFetch, type PublishedSources } from "./published-routes.js";
+import { boundedDocGet, DOCS_BODY_LIMIT, discoverDocsFormats, inspectableDoc } from "./docs-discovery.js";
 import { httpGet } from "../../utils/http-client.js";
 
 export interface DeveloperDocsResult {
   check: Check;
-  pages: ContentSource[];
+  pages: DiscoverySource[];
   routeSources?: PublishedSources;
 }
 
@@ -25,13 +26,15 @@ export async function checkDeveloperDocs(
   const linksMeasured = typeof homepage === "string" || (homepage !== null && completeRepresentation(homepage));
   const homeDocument = readDocument(html, pageUrl ?? baseUrl);
   const homeLinks = homeDocument.links;
-  const linkedDocs = homeLinks.filter(isDeveloperDocsLink);
+  const site = new URL(pageUrl ?? baseUrl);
+  const candidates = homeLinks.filter(isDeveloperDocsLink);
+  const linkedDocs = candidates.filter(url => relatedHost(url, site) && !url.username && !url.password);
   const linkedUrls = [...new Set(linkedDocs.map(url => displayUrl(url.href)))];
-  const externalOrigins = [...new Set(linkedDocs.filter(url => safeUrl(url) && url.origin !== origin).map(url => url.origin))];
+  const externalOrigins = [...new Set(candidates.filter(url => safeUrl(url) && url.origin !== origin).map(url => url.origin))];
   const first = linkedDocs.find(url => safeUrl(url) && url.origin === origin);
   const docs: DocFetch[] = await Promise.all(DOC_PATHS.map(async path => {
     const requestedUrl = new URL(path, baseUrl).href;
-    return { requestedUrl, response: await httpGet(requestedUrl, { timeout, maxBodyBytes: DOCS_BODY_LIMIT }) };
+    return { requestedUrl, response: inspectableDoc(await httpGet(requestedUrl, { timeout, maxBodyBytes: DOCS_BODY_LIMIT })) };
   }));
   // A docs origin can present its genuine documentation at its own observed homepage.
   let ownHome: DocFetch | undefined;
@@ -48,7 +51,7 @@ export async function checkDeveloperDocs(
   }
   const cache = new Map<string, HttpResponse>();
   if (rootIndex) cache.set(new URL("/llms.txt", origin).href, rootIndex);
-  const pages: ContentSource[] = [];
+  const pages: DiscoverySource[] = [];
   const fetchedUrls = new Set<string>();
   const verifiedUrls = new Set<string>();
   const verifiedPaths = new Set<string>();
@@ -64,7 +67,8 @@ export async function checkDeveloperDocs(
       if (safeUrl(new URL(response.url))) cache.set(response.url, response);
       if (state === "verified") {
         verifiedPaths.add(new URL(doc.requestedUrl).pathname);
-        if (!verifiedUrls.has(finalUrl)) pages.push({ content: response.body,
+        if (!verifiedUrls.has(finalUrl)) pages.push({ content: response.body, url: response.url, document: doc.document,
+          markdown: isMarkdownMediaType(mediaType(response.headers)),
           source: new URL(finalUrl).origin === origin ? new URL(finalUrl).pathname : finalUrl });
         verifiedUrls.add(finalUrl);
       }
@@ -87,9 +91,9 @@ export async function checkDeveloperDocs(
   };
   const destinationNote = destination?.state && destinationDetail[destination.state];
   const detail = verifiedUrls.size ? "Verified developer documentation at " + [...verifiedUrls][0] :
-    linkedUrls.length ? "Published documentation link: " + (first?.href ?? linkedUrls[0]) +
+    linkedUrls.length ? "Published documentation link: " + (first ? displayUrl(first.href) : linkedUrls[0]) +
       (selected && destinationNote ? " (" + destinationNote + ")" : "") :
     destinationNote && destination ? displayUrl(destination.requestedUrl) + " " + destinationNote :
     status === "error" ? "Developer documentation could not be fully measured" : "No document at the checked documentation paths";
-  return { check: { id: "developer_docs", label: "Developer Documentation", status, detail, data }, pages, routeSources: { homeLinks, docs } };
+  return { check: { id: "developer_docs", label: "Developer Documentation", status, detail, data }, pages, routeSources: { homeDocument, homeLinks, docs } };
 }

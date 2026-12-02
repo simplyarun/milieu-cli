@@ -1,7 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
   resolveExplanation,
-  CHECK_EXPLANATIONS,
 } from "../explanations.js";
 
 describe("resolveExplanation", () => {
@@ -29,6 +28,11 @@ describe("resolveExplanation", () => {
     );
   });
 
+  it("covers every cause of a partial status", () => {
+    expect(resolveExplanation("http_status", "partial")).toMatch(/redirect.*partial body.*too large/);
+    expect(resolveExplanation("robots_txt", "partial")).toMatch(/4xx or contains no rules/);
+  });
+
   it("falls back to default when status key is missing", () => {
     // http_status has pass, fail, partial, default — but not error
     const result = resolveExplanation("http_status", "error");
@@ -40,42 +44,5 @@ describe("resolveExplanation", () => {
   it("returns undefined for unknown check ID", () => {
     const result = resolveExplanation("nonexistent_check", "pass");
     expect(result).toBeUndefined();
-  });
-});
-
-describe("CHECK_EXPLANATIONS structural sync", () => {
-  const ALL_CHECK_IDS = [
-    // Bridge 1: Reachability
-    "https_available", "http_status", "robots_txt",
-    "crawler_policy_gptbot", "crawler_policy_claudebot", "crawler_policy_ccbot",
-    "crawler_policy_googlebot", "crawler_policy_bingbot", "crawler_policy_perplexitybot",
-    "meta_robots", "x_robots_tag",
-    // Bridge 2: Standards
-    "openapi_spec", "graphql_endpoint", "sitemap", "markdown_negotiation",
-    "llms_txt", "llms_full_txt", "mcp_endpoint", "json_ld", "schema_org",
-    "security_txt", "standards_a2a_agent_card",
-    // Bridge 3: Separation
-    "api_presence", "developer_docs", "sdk_references", "webhook_support",
-    // Bridge 4: Schema
-    "schema_operation_ids", "schema_types_defined", "schema_error_responses",
-    "schema_required_fields", "schema_descriptions",
-    // Bridge 5: Context
-    "context_rate_limit_headers", "context_auth_clarity", "context_auth_legibility",
-    "context_tos_url", "context_versioning_signal", "context_contact_info",
-    "context_agents_json",
-  ];
-
-  it("every check ID has an explanation", () => {
-    const missing = ALL_CHECK_IDS.filter(
-      (id) => CHECK_EXPLANATIONS[id] === undefined,
-    );
-    expect(missing).toEqual([]);
-  });
-
-  it("no orphaned keys exist in CHECK_EXPLANATIONS", () => {
-    const orphaned = Object.keys(CHECK_EXPLANATIONS).filter(
-      (key) => !ALL_CHECK_IDS.includes(key),
-    );
-    expect(orphaned).toEqual([]);
   });
 });

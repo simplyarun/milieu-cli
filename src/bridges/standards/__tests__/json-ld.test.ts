@@ -131,7 +131,7 @@ describe("checkJsonLd", () => {
     expect(result.status).toBe("pass");
   });
 
-  it("handles @graph array -- top-level without @type returns fail", () => {
+  it("inherits the active context in @graph nodes", () => {
     const html = `
       <html><head>
         <script type="application/ld+json">
@@ -140,8 +140,17 @@ describe("checkJsonLd", () => {
       </head><body></body></html>
     `;
     const result = checkJsonLd(html);
-    // Top-level object has no @type; implementation checks top-level only
-    expect(result.status).toBe("fail");
+    expect(result.status).toBe("pass");
+    expect(result.data?.blocks).toEqual([
+      { context: "https://schema.org", type: "WebSite" },
+      { context: "https://schema.org", type: "Organization" },
+    ]);
+  });
+
+  it("reads real script elements with MIME parameters and skips commented markup", () => {
+    const html = `<!-- <script type=application/ld+json>{"@type":"Ignore"}</script> -->
+      <script nonce=x type="application/LD+json; charset=utf-8">\uFEFF{"@type":"WebSite"}</script>`;
+    expect(checkJsonLd(html).data?.blocks).toEqual([{ type: "WebSite", context: null }]);
   });
 
   it("handles whitespace and newlines inside script tag", () => {

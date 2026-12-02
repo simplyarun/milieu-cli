@@ -1,6 +1,5 @@
 import { parseCase, type JourneyCase } from "./case.js";
 import type { Message, ModelBackend, ProductTransport, RunReport } from "./contracts.js";
-import type { Decision } from "./decision.js";
 import { runJourney } from "./runner.js";
 
 const passage = "Bulk export is available on the Pro plan.";
@@ -36,7 +35,7 @@ export function caseTemplate(kind: JourneyCase["kind"]): JourneyCase {
       : { disposition: "answer", value: "Pro", sourcePath: "/docs/plans", excerpt: passage },
   });
 }
-const emptyDecision: Decision = {
+const emptyDecision = {
   action: "finish",
   linkId: null,
   path: null,

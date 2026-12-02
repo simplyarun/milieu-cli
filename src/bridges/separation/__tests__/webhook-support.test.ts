@@ -253,3 +253,14 @@ describe("checkWebhookSupport", () => {
     expect(result.status).toBe("pass");
   });
 });
+
+it("reads WebSub relation lists in markup and HTTP headers", () => {
+  expect(checkWebhookSupport(sources('<link href=/hub rel="alternate HUB">')).data?.signals).toContain("websub hub");
+  expect(checkWebhookSupport([], { pageHeaders: { link: '</feed>; rel=self, </hub>; rel="alternate hub"' } }).status).toBe("pass");
+  expect(checkWebhookSupport([], { pageHeaders: { link: '</feed>; rel="hubris"' } }).status).toBe("fail");
+});
+
+it("reads nested webhook labels and ignores inert links", () => {
+  const html = '<!-- <a href=/webhooks> --><a href=/events><span>Webhook</span> guide</a>';
+  expect(checkWebhookSupport(sources(html)).data?.signals).toEqual(["webhook link text"]);
+});

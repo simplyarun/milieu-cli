@@ -1,6 +1,8 @@
+import { scoreChecks } from "../../core/scoring.js";
 import type { BridgeResult, Check, ScanContext } from "../../core/types.js";
-import type { ParsedOpenApiSpec } from "../schema/oas-types.js";
+import { incompleteHomepage, unmeasured } from "../standards/probe-evidence.js";
 import { checkRateLimitHeaders } from "./rate-limits.js";
+import type { ProbeCache } from "./probe.js";
 import { checkAuthClarity } from "./auth-clarity.js";
 import { checkAuthLegibility } from "./auth-legibility.js";
 import { checkTosUrl, checkContactInfo } from "./tos-contact.js";
@@ -17,68 +19,38 @@ const CHECK_WEIGHTS: Record<string, number> = {
   context_agents_json: 2,
 };
 
-function calculateWeightedScore(checks: Check[]): { score: number | null; scoreLabel: "pass" | "partial" | "fail" | null } {
-  let earned = 0;
-  let maxPoints = 0;
-  for (const check of checks) {
-    const weight = CHECK_WEIGHTS[check.id] ?? 1;
-    // Error = probe never ran (e.g. request budget exhausted): unmeasured,
-    // excluded from both numerator and denominator.
-    if (check.status === "error") continue;
-    // Every other check counts toward a FIXED denominator regardless of spec
-    // presence — a spec-gated check that can't be answered without a spec
-    // fails, it isn't excused. Excusing it made the score non-monotone.
-    maxPoints += weight;
-    if (check.status === "pass") earned += weight;
-    else if (check.status === "partial") earned += weight * 0.5;
-  }
-  if (maxPoints === 0) return { score: null, scoreLabel: null };
-  const score = Math.round((earned / maxPoints) * 100);
-  const scoreLabel = score >= 60 ? "pass" : score >= 30 ? "partial" : "fail";
-  return { score, scoreLabel };
-}
-
-export async function runContextBridge(ctx: ScanContext): Promise<BridgeResult> {
+export async function runContextBridge(ctx: ScanContext): Promise<BridgeResult<5>> {
   const start = performance.now();
   const hasSpec = ctx.shared.openApiDetected === true && ctx.shared.openApiSpec != null;
-  const spec = hasSpec ? (ctx.shared.openApiSpec as ParsedOpenApiSpec) : undefined;
-  const llmsTxtBody = (ctx.shared.llmsTxtBody as string | null) ?? null;
-  const pageBody = (ctx.shared.pageBody as string | null) ?? null;
-  const securityTxtBody = (ctx.shared.securityTxtBody as string | null) ?? null;
+  const spec = hasSpec ? ctx.shared.openApiSpec ?? undefined : undefined;
+  const llmsTxtBody = ctx.shared.llmsTxtBody ?? null;
+  const pageBody = ctx.shared.pageBody ?? null;
+  const securityTxtBody = ctx.shared.securityTxtBody ?? null;
 
-  // Rate-limit probe first — populates ctx.shared.contextProbeHeaders
-  const rateLimitCheck = await checkRateLimitHeaders(ctx);
-  const contextProbeHeaders = (ctx.shared.contextProbeHeaders as Record<string, string>) ?? {};
-
-  // Auth legibility + agents.json probes in parallel
-  const [authLegibilityCheck, agentsJsonCheck] = await Promise.all([
-    checkAuthLegibility(ctx),
-    checkAgentsJson(ctx.baseUrl, ctx.options.timeout),
+  const cache: ProbeCache = new Map();
+  const [rate, authLegibilityCheck, agentsJsonCheck] = await Promise.all([
+    checkRateLimitHeaders(ctx, cache), checkAuthLegibility(ctx, cache), checkAgentsJson(ctx.baseUrl, ctx.options.timeout),
   ]);
 
   // Synchronous checks
   const authClarityCheck = checkAuthClarity(spec);
   const tosCheck = checkTosUrl(spec, llmsTxtBody, pageBody, ctx.baseUrl);
-  const versioningCheck = checkVersioningSignal(spec, contextProbeHeaders);
+  const versioningCheck = checkVersioningSignal(spec, rate.headers);
   const contactCheck = checkContactInfo(spec, securityTxtBody);
 
-  // A header or page can establish a signal even when the contract is unread.
-  if (!hasSpec && (ctx.shared.openApiDiscoveryIncomplete || ctx.shared.openApiDetected)) {
-    for (const check of [authClarityCheck, tosCheck, versioningCheck, contactCheck]) {
-      if (check.status === "fail") {
-        check.status = "error";
-        check.detail = "The contract could not be inspected and the other checked sources did not establish this signal.";
-        delete check.data;
-      }
-    }
-  }
-
+  const unreadContract = !hasSpec && !!(ctx.shared.openApiDiscoveryIncomplete || ctx.shared.openApiDetected);
+  const unreadIndex = ctx.shared.rootLlmsResponse && unmeasured(ctx.shared.rootLlmsResponse);
+  const evidence = (check: Check, unavailable: boolean): Check => unavailable && check.status === "fail"
+    ? { id: check.id, label: check.label, status: "error", detail: "One or more sources for this check could not be fully inspected." }
+    : check;
   const checks: Check[] = [
-    rateLimitCheck, authClarityCheck, authLegibilityCheck,
-    tosCheck, versioningCheck, contactCheck, agentsJsonCheck,
+    rate.check, evidence(authClarityCheck, unreadContract), authLegibilityCheck,
+    evidence(tosCheck, unreadContract || incompleteHomepage(ctx.shared) || !!unreadIndex),
+    evidence(versioningCheck, unreadContract),
+    evidence(contactCheck, unreadContract || !!ctx.shared.securityTxtIncomplete), agentsJsonCheck,
   ];
 
-  const { score, scoreLabel } = calculateWeightedScore(checks);
+  const { score, scoreLabel } = scoreChecks(checks, CHECK_WEIGHTS, 60, 30);
 
   return {
     id: 5, name: "Context", status: "evaluated", score, scoreLabel, checks,

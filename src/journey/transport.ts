@@ -7,7 +7,7 @@ const emptyBody = new Uint8Array();
 /** One transport per attempt or independent control. Only receives executor-approved URLs. */
 export function createProductTransport(maxRequests: number = budgets.productGets): ProductTransport {
   const coordinator = new RequestCoordinator(1, maxRequests);
-  const dnsCache = new Map<string, string>();
+  const dnsCache = new Map<string, readonly string[]>();
   return async (url, signal): Promise<ProductResponse> => {
     const empty = { mediaType: "", body: emptyBody };
     if (url.protocol !== "https:" || url.username || url.password || url.port ||
@@ -23,7 +23,7 @@ export function createProductTransport(maxRequests: number = budgets.productGets
     }
     const { kind, statusCode } = result.error;
     const status = statusCode ?? null;
-    let code: string | undefined;
+    let code: ProductResponse["code"];
     if (signal.aborted) code = signal.reason?.name === "TimeoutError" ? "TARGET_TIMEOUT" : "CANCELLED";
     else if (kind === "timeout") code = "TARGET_TIMEOUT";
     else if (status !== null && status >= 300 && status < 400) code = "REDIRECT_BLOCKED";

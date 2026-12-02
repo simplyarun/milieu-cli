@@ -1,30 +1,21 @@
-import chalk from "chalk";
+import { Chalk } from "chalk";
 
-function isColorEnabled(): boolean {
-  const noColor = process.env["NO_COLOR"];
-  if (noColor !== undefined && noColor !== "") {
-    return false;
-  }
-  return true;
+const palette = new Chalk({ level: 1 });
+
+function colorEnabled(): boolean {
+  if (process.env.NO_COLOR) return false;
+  const force = process.env.FORCE_COLOR;
+  if (force !== undefined) return force !== "0" && force !== "false";
+  return Boolean(process.stdout.isTTY && process.env.TERM !== "dumb" && process.stdout.hasColors?.(16));
 }
 
-const colorEnabled = isColorEnabled();
+function style(render: (text: string) => string) {
+  return (text: string) => colorEnabled() ? render(text) : text;
+}
 
-export function green(text: string): string {
-  return colorEnabled ? chalk.green(text) : text;
-}
-export function yellow(text: string): string {
-  return colorEnabled ? chalk.yellow(text) : text;
-}
-export function red(text: string): string {
-  return colorEnabled ? chalk.red(text) : text;
-}
-export function cyan(text: string): string {
-  return colorEnabled ? chalk.cyan(text) : text;
-}
-export function dim(text: string): string {
-  return colorEnabled ? chalk.dim(text) : text;
-}
-export function bold(text: string): string {
-  return colorEnabled ? chalk.bold(text) : text;
-}
+export const green = style(palette.green);
+export const yellow = style(palette.yellow);
+export const red = style(palette.red);
+export const cyan = style(palette.cyan);
+export const dim = style(palette.dim);
+export const bold = style(palette.bold);

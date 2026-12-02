@@ -1,15 +1,16 @@
+import { Response } from "undici";
 import { describe, it, expect } from "vitest";
+import { readBodyStream } from "../../../utils/response-body.js";
 import {
   parseRobotsTxt,
   matchesPath,
-  type RobotsTxtResult,
+  isAllowed,
 } from "../robots-parser.js";
 
 describe("parseRobotsTxt", () => {
   it("returns empty result for empty string", () => {
     const result = parseRobotsTxt("");
     expect(result).toEqual({
-      parseable: true,
       ruleCount: 0,
       groups: [],
       sitemaps: [],
@@ -27,9 +28,15 @@ describe("parseRobotsTxt", () => {
   });
 
   it("strips UTF-8 BOM", () => {
-    const result = parseRobotsTxt("\xEF\xBB\xBFUser-agent: *\nDisallow: /");
+    const result = parseRobotsTxt("\uFEFFUser-agent: *\nDisallow: /");
     expect(result.groups).toHaveLength(1);
     expect(result.groups[0].userAgents).toEqual(["*"]);
+  });
+
+  it("strips a UTF-8 BOM read under a declared ISO-8859-1 charset", async () => {
+    const response = new Response(Buffer.from("\uFEFFUser-agent: *\nDisallow: /"), { headers: { "content-type": "text/plain; charset=iso-8859-1" } });
+    const result = parseRobotsTxt((await readBodyStream(response, 1024, new AbortController().signal)).body);
+    expect(result.groups).toEqual([{ userAgents: ["*"], rules: [{ type: "disallow", path: "/" }] }]);
   });
 
   it("handles CRLF line endings", () => {
@@ -120,11 +127,6 @@ describe("parseRobotsTxt", () => {
       { type: "disallow", path: "/" },
       { type: "allow", path: "/public" },
     ]);
-  });
-
-  it("sets parseable to true", () => {
-    const result = parseRobotsTxt("User-agent: *\nDisallow: /");
-    expect(result.parseable).toBe(true);
   });
 
   it("handles multiple sitemaps", () => {
@@ -276,4 +278,36 @@ describe("matchesPath", () => {
   it("does not match when pattern has more segments", () => {
     expect(matchesPath("/a/b/c", "/a/b")).toBe(false);
   });
+});
+
+describe("path rule precedence", () => {
+  const rules = parseRobotsTxt("User-agent: *\nDisallow: /\nAllow: /docs\nDisallow: /docs/private").groups[0].rules;
+  it.each([["/", false], ["/docs/help", true], ["/docs/private/items", false], ["/d%6Fcs", true]])(
+    "uses the longest matching path for %s", (path, allowed) => expect(isAllowed(rules, String(path))).toBe(allowed),
+  );
+  it("normalizes non-ASCII octets while preserving encoded delimiters", () => {
+    expect(matchesPath("/caf%C3%A9", "café")).toBe(true);
+    expect(matchesPath("/x%2fy", "/x/y")).toBe(false);
+  });
+});
+
+it("resolves relative sitemap declarations and discards malformed or non-HTTP destinations", () => {
+  const body = ["Sitemap:", "Sitemap: not a URL", "Sitemap: ftp://example.org/file", "Sitemap: https://user@example.org/map",
+    "Sitemap: /docs/sitemap.xml", "Sitemap: HTTPS://EXAMPLE.ORG/site.xml"].join("\n");
+  expect(parseRobotsTxt(body, "https://example.com/robots.txt").sitemaps).toEqual([
+    "https://example.com/docs/sitemap.xml", "https://example.org/site.xml",
+  ]);
+});
+
+it("uses the product token from versioned agents and isolates malformed groups", () => {
+  const body = "User-agent: GPTBot/1.0\nAllow: /\nUser-agent: invalid?token\nDisallow: /";
+  expect(parseRobotsTxt(body).groups).toEqual([
+    { userAgents: ["gptbot"], rules: [{ type: "allow", path: "/" }] },
+    { userAgents: [], rules: [{ type: "disallow", path: "/" }] },
+  ]);
+});
+
+it.each(["K", "ſ"])("matches %s only by its own UTF-8 octets", value => {
+  expect(matchesPath("/" + value, "/" + encodeURIComponent(value))).toBe(true);
+  expect(matchesPath("/" + value, "/" + value.normalize("NFKC"))).toBe(false);
 });

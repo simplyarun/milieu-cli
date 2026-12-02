@@ -1,4 +1,13 @@
-import type { Check, HttpResponse } from "../../core/types.js";
+import type { Check, HttpErrorKind, HttpResponse } from "../../core/types.js";
+
+const TRANSPORT_FAILURES = new Set<HttpErrorKind>(["timeout", "dns", "connection_refused", "network_error", "ssl_error", "ssrf_blocked"]);
+
+/** Only the requested URL can establish its own unreachability. A redirect proves that it answered. */
+export function transportFailureAt(response: HttpResponse, requestedUrl: string): HttpErrorKind | undefined {
+  if (response.ok || response.response || response.error.statusCode !== undefined ||
+      !TRANSPORT_FAILURES.has(response.error.kind)) return undefined;
+  return URL.parse(response.error.url)?.href === new URL(requestedUrl).href ? response.error.kind : undefined;
+}
 
 /**
  * Check HTTP status from a pre-fetched page response.
@@ -15,6 +24,10 @@ export function checkHttpStatus(pageResponse: HttpResponse): Check {
       redirects.length > 0
         ? { statusCode: status, redirects, finalUrl: url }
         : { statusCode: status };
+
+    if (pageResponse.bodyIncomplete || status === 206 || pageResponse.headers["content-range"] !== undefined) {
+      return { id, label, status: "partial", detail: `HTTP ${status}, partial response body`, data };
+    }
 
     if (status >= 200 && status < 300) {
       return {
@@ -51,6 +64,9 @@ export function checkHttpStatus(pageResponse: HttpResponse): Check {
   const { kind, message, statusCode } = pageResponse.error;
 
   switch (kind) {
+    case "body_too_large":
+      return { id, label, status: "partial", detail: "Response too large to inspect", data: { statusCode, errorKind: kind } };
+
     case "bot_protected":
       return {
         id,

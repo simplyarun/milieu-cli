@@ -115,8 +115,8 @@ const HEALTHY_OPENAPI_JSON = JSON.stringify({
   paths: { "/users": {}, "/items": {} },
 });
 
-const HEALTHY_SECURITY_TXT = `Contact: security@example.com
-Expires: 2027-01-01T00:00:00.000Z`;
+const HEALTHY_SECURITY_TXT = `Contact: mailto:security@example.com
+Expires: 2099-01-01T00:00:00.000Z`;
 
 const HEALTHY_LLMS_TXT = `# Example Corp
 > AI-friendly documentation index`;

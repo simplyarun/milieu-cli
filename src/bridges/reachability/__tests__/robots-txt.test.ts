@@ -43,7 +43,7 @@ describe("checkRobotsTxt", () => {
     mockHttpGet.mockResolvedValue(make404());
     const { check } = await checkRobotsTxt("https://sub.example.com");
     expect(check.status).toBe("partial");
-    expect(check.detail).toBe("No robots.txt found at sub.example.com");
+    expect(check.detail).toBe("No robots.txt found at sub.example.com (HTTP 404)");
   });
 
   it("includes domain in detail when not a text file", async () => {
@@ -85,4 +85,20 @@ describe("checkRobotsTxt under request-budget exhaustion", () => {
     expect(result.check.status).toBe("error");
     expect(result.parsed).toBeNull();
   });
+});
+
+it.each([401, 403, 410, 503])("records robots.txt coverage for HTTP %s", async status => {
+  mockHttpGet.mockResolvedValue({ ok: false, error: { kind: "http_error", statusCode: status, message: "HTTP " + status, url: "https://example.com/robots.txt" } });
+  expect((await checkRobotsTxt("https://example.com")).coverage).toBe(status < 500 ? "absent" : "unavailable");
+});
+
+it.each(["text/html", "text/plain"])("rejects an HTML fallback served as %s", async type => {
+  mockHttpGet.mockResolvedValue(makeSuccess("<title>Missing</title>\nAllow: /", { "content-type": type }));
+  expect((await checkRobotsTxt("https://example.com")).coverage).toBe("unavailable");
+});
+
+it("keeps a rate-limited robots response unmeasured", async () => {
+  mockHttpGet.mockResolvedValue({ ok: false, error: { kind: "bot_protected", statusCode: 429,
+    message: "Rate limited", url: "https://example.com/robots.txt" } });
+  expect((await checkRobotsTxt("https://example.com")).coverage).toBe("unavailable");
 });

@@ -8,3 +8,12 @@ dist/
 docs/superpowers/
 AGENTS.md
 CLAUDE.md
+
+# Local release, qualification and coverage output
+*.tgz
+/fixtures/
+/results*/
+/candidate*.json
+/measurements.json
+/coverage/
+/docs/milieu-engineering-handoff.md
