@@ -91,4 +91,4 @@ const totals = Object.fromEntries(Object.keys(sources).map(capability => {
     [observed, rows.filter(row => row.expected === label && row.observed === observed).length]))]));
   return [capability, { denominator: rows.length, matrix }];
 }));
-console.log(JSON.stringify({ reviewed, sources, results, totals }, null, 2));
+process.stdout.write(JSON.stringify({ reviewed, sources, results, totals }, null, 2) + "\n");
