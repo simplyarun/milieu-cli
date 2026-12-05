@@ -48,16 +48,11 @@ function run(
   }).then(validateRunReport);
 }
 describe("actor evidence and independent controls", () => {
-  it("runs an offline demo plus repaired cases with fixture identities and locally valid report references", async () => {
+  it("runs the offline demo with valid report and evidence references", async () => {
     const demo = await runDemo();
     expect(demo.ok).toBe(true);
     expect(demo.runs).toHaveLength(5);
     for (const r of demo.runs) expect(validateRunReport(r)).toBe(r);
-    for (const kind of ["grounded_answer", "api_read"] as const) {
-      const repaired = await runFixture(kind, "repaired");
-      expect(repaired.counts.pass).toBe(1);
-      expect(repaired.control?.verdict).toBe(kind === "api_read" ? "pass" : undefined);
-    }
     expect(demo.runs[1].attempts[0].assertions[0]).toMatchObject({
       code: "PASSAGE_MISMATCH",
       evidenceIds: ["a1-e2"],
@@ -67,6 +62,11 @@ describe("actor evidence and independent controls", () => {
       observed: { missing: true },
       evidenceIds: ["control-e1"],
     });
+  });
+  it.each(["grounded_answer", "api_read"] as const)("passes the repaired %s fixture", async (kind) => {
+    const repaired = await runFixture(kind, "repaired");
+    expect(repaired.counts.pass).toBe(1);
+    expect(repaired.control?.verdict).toBe(kind === "api_read" ? "pass" : undefined);
   });
   it("requires genuine citations within the current attempt, even alongside valid ones", async () => {
     const c = caseTemplate("grounded_answer");

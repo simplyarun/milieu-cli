@@ -4,6 +4,12 @@ All notable changes to milieu-cli are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/). Pre-1.0, breaking changes bump the
 minor version.
 
+## 0.4.0 - 2026-12-05
+
+- Journeys tests whether an agent can complete a documentation or API task. Start with `npx milieu-cli journey demo` for an offline example. Live runs support OpenAI and Ollama, save the evidence behind each assertion, and report the direct API check separately from the agent's result.
+- `milieu diff` compares two saved scan reports from the same scanner version. To compare releases after upgrading from 0.3.2 or a release candidate, generate both reports with 0.4.0.
+- Scan reports show how many checks each stage measured. In CI, pair `--threshold` with `--require-complete` to enforce a minimum score and fail on skipped stages, errored checks or an exhausted request budget.
+
 ## 0.4.0-rc.10
 
 - Each scan bridge runs in a worker with a 60-second wall-clock limit and a separate V8 heap. An analysis limit leaves the bridge unevaluated. An earlier whole-scan deadline or cancellation still stops the scan. Journey document and API response analysis runs in workers with a five-second limit per response.
