@@ -72,7 +72,7 @@
     "url": "https://github.com/simplyarun/milieu-cli/issues"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
+    "@types/node": "^26.6.11",
     "@vitest/coverage-v8": "4.1.12",
     "eslint": "10.16.0",
     "eslint-plugin-regexp": "2.10.0",
