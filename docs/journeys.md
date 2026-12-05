@@ -4,7 +4,7 @@ A saved Journey run links each assertion to the document or API response the act
 
 ## Inspect one attempt offline
 
-Run the demo with the installed candidate and save its output. The demo contains several runs. Extract the one whose API returned HTTP 200 without the expected array.
+Install Milieu in your project with `npm install --save-dev --save-exact milieu-cli@0.4.0`, then save the demo output. The demo contains several runs. Extract the one whose API returned HTTP 200 without the expected array.
 
 ```sh
 node -e "const fs=require('node:fs'),cp=require('node:child_process');fs.writeFileSync('demo.json',cp.execFileSync(process.execPath,['node_modules/milieu-cli/dist/cli/index.js','journey','demo','--json']))"

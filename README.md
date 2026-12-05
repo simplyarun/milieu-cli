@@ -17,7 +17,7 @@ Use Node.js 22.19.0 or newer. Replace the example URL with your own public site.
 npx milieu-cli scan https://your-site.example
 ```
 
-You'll get a scored report showing what agents can discover about your product. Add `--verbose` to see the individual checks. No API key is required.
+You'll get a scored report showing what agents can discover about your product. Add `--verbose` to see the individual checks. No API key is required. To see what happens when an agent tries to use a product, try the [Journeys demo](#journeys).
 
 ## Table of contents
 
@@ -39,22 +39,22 @@ You'll get a scored report showing what agents can discover about your product. 
 
 **Can an agent follow your quickstart and retrieve its first catalog item?** A Journey tests a task like this against your docs and API. You define what success looks like. Milieu records the pages and responses the agent used and shows which checks passed or failed.
 
-**Try the demo.** [Install the 0.4 candidate](#install), then run this command. It uses a scripted agent and sample responses entirely offline.
+**Try the demo.** The first invocation can download the CLI from npm. The demo itself uses a scripted agent and sample responses offline.
 
 ```sh
-npx --no-install milieu journey demo
+npx milieu-cli journey demo
 ```
 
 Look for `catalog-quickstart / docs-missing`. The guide is missing the `GET /v1/items` instruction, so the documentation check fails. Milieu also calls the endpoint directly and reports `Direct API control: pass`. The API still works. Restoring the instruction fixes the quickstart.
 
 **Try it on your own product**
 
-1. Create a case with `npx --no-install milieu journey init catalog.json --kind api_read`.
+1. Create a case with `npx milieu-cli journey init catalog.json --kind api_read`.
 2. Edit `catalog.json`. Write the task in `prompt`. Point `targets.baseline` and `startPath` at your public test deployment and its starting page. Set the permitted paths in `scope` and the expected result in `expect`. Use synthetic data.
 3. With [Ollama set up](docs/journeys.md#run-with-a-model), replace `YOUR_MODEL` with an installed model name and run the case. Rerun it after a docs or API change to see whether the task still passes.
 
 ```sh
-npx --no-install milieu journey run catalog.json --target baseline --provider ollama --model YOUR_MODEL
+npx milieu-cli journey run catalog.json --target baseline --provider ollama --model YOUR_MODEL
 ```
 
 | Journey command | Purpose and options |
@@ -138,40 +138,18 @@ GPTBot and ClaudeBot collect training material. CCBot collects material for Comm
 
 ## Install
 
-```bash
-npx milieu-cli scan https://your-site.example  # one-off
-npm install -g milieu-cli                 # global install
-milieu scan https://your-site.example         # installed alias
-```
-
-Both `milieu` and `milieu-cli` work after global install. The unversioned npm commands use the `latest` channel.
-
-**Install the 0.4 candidate from npm.** For `diff`, Journeys, and CI completeness checks, use the candidate. Once `npm view milieu-cli dist-tags` lists RC10 under `next`, pin it in your project.
+For a one-off run, use `npx milieu-cli` as in the quick start. To use the same version for baseline scans, comparisons and CI, pin it in your project.
 
 ```sh
-npm install --save-dev --save-exact milieu-cli@0.4.0-rc.10
-```
-
-**Install RC10 from GitHub.** From an empty directory, build the package at the current head of PR #15, then install its tarball in a scratch project. `npm pack` runs the production build.
-
-```sh
-git clone https://github.com/simplyarun/milieu-cli.git milieu-cli-source
-cd milieu-cli-source
-git fetch origin refs/pull/15/head
-git switch --detach FETCH_HEAD
-npm ci --engine-strict
-npm pack --pack-destination ..
-cd ..
-npm init -y
-npm install --save-dev --engine-strict ./milieu-cli-0.4.0-rc.10.tgz
+npm install --save-dev --save-exact milieu-cli@0.4.0
 npx --no-install milieu --version
 ```
 
-The version should print `0.4.0-rc.10`. If you already have the candidate checkout, `npm ci --engine-strict` and `npm run build` let you run `node dist/cli/index.js` in place of `npx --no-install milieu` directly from that checkout.
+This prints `0.4.0`. Commit the package manifest and lockfile, then run `npm ci` in CI. For a global install, use `npm install -g milieu-cli`. Both `milieu` and `milieu-cli` work as commands after installation.
 
 ## CI/CD integration
 
-Use the 0.4 candidate to capture a report and enforce a minimum score. Set `ORIGIN` to your public site and choose a threshold for your product.
+After installing Milieu in your project, set `ORIGIN` to your public site and choose a minimum score for your product.
 
 ```bash
 ORIGIN=https://your-site.example
