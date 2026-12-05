@@ -22,8 +22,8 @@ You'll get a scored report showing what agents can discover about your product. 
 ## Table of contents
 
 - [Quick start](#quick-start)
-- [Journeys](#journeys)
 - [What is milieu?](#what-is-milieu)
+- [Journeys](#journeys)
 - [The 5 Bridges](#the-5-bridges)
 - [Install](#install)
 - [CI/CD integration](#cicd-integration)
@@ -34,6 +34,14 @@ You'll get a scored report showing what agents can discover about your product. 
 - [Programmatic API](#programmatic-api)
 - [Requirements](#requirements)
 - [License](#license)
+
+## What is milieu?
+
+*Milieu* is the totality of machine-readable signals that surround your product — the environment an AI agent encounters when it tries to discover, understand, and integrate with what you've built. It's not any single file or endpoint. It's robots.txt and OpenAPI specs and llms.txt and JSON-LD and developer docs and SDK references, all working together. It's the difference between a product that AI agents can use and one they walk past.
+
+Good design made products usable for humans. Good milieu design makes products usable for agents.
+
+milieu-cli measures this. It scans your product surface and tells you what AI agents can actually see.
 
 ## Journeys
 
@@ -70,14 +78,6 @@ npx milieu-cli journey run catalog.json --target baseline --provider ollama --mo
 Every Journey command accepts `--json`. For example, `milieu journey run --help --json` returns a version 1 `journey_help` document with the help text in its `help` field. A live run with measured outcomes exits 0 even when an assertion fails. Ineligible comparisons, setup errors and entirely inconclusive runs exit 2. A gated direct-control regression exits 1. An interrupted live run exits 130 for SIGINT or 143 for SIGTERM.
 
 The [Journey guide](docs/journeys.md) covers case authoring and includes three credential-onboarding examples. The [maintainer qualification guide](docs/journey-qualification.md) covers fixture deployment, model runs and release checks.
-
-## What is milieu?
-
-*Milieu* is the totality of machine-readable signals that surround your product — the environment an AI agent encounters when it tries to discover, understand, and integrate with what you've built. It's not any single file or endpoint. It's robots.txt and OpenAPI specs and llms.txt and JSON-LD and developer docs and SDK references, all working together. It's the difference between a product that AI agents can use and one they walk past.
-
-Good design made products usable for humans. Good milieu design makes products usable for agents.
-
-milieu-cli measures this. It scans your product surface and tells you what AI agents can actually see.
 
 ## The 5 Bridges
 
