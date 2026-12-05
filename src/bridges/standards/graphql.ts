@@ -1,4 +1,4 @@
-import { authDenied, isRecord, missingControl, unmeasured } from "./probe-evidence.js";
+import { OVERSIZED, authDenied, isRecord, missingControl, readJson, spelledWord, unmeasured } from "./probe-evidence.js";
 import type { Check } from "../../core/types.js";
 import { httpGet } from "../../utils/http-client.js";
 
@@ -30,6 +30,9 @@ const INTROSPECTION_QUERY = JSON.stringify({
     "{ __schema { queryType { name } mutationType { name } subscriptionType { name } } }",
 });
 
+/** An introspection answer holds `__schema` and a refusal mentions introspection; any other body is not parsed. */
+const INTROSPECTION_CLAIM = new RegExp(`${spelledWord("__schema")}|${spelledWord("introspection", true)}`);
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -45,9 +48,12 @@ interface IntrospectionData {
  * Returns metadata if the response contains valid `data.__schema`,
  * or null if the JSON doesn't match the expected shape.
  */
-function parseIntrospectionResponse(body: string): IntrospectionData | null {
+function parseIntrospectionResponse(body: string): IntrospectionData | typeof OVERSIZED | null {
+  // A catch-all site answers every path with the same page, and one parse of a dense body can exhaust the bridge's heap.
+  if (!INTROSPECTION_CLAIM.test(body)) return null;
   try {
-    const parsed: unknown = JSON.parse(body);
+    const parsed: unknown = readJson(body);
+    if (parsed === OVERSIZED) return parsed;
     if (!isRecord(parsed) || !isRecord(parsed.data) || !isRecord(parsed.data.__schema)) return null;
     const schema = parsed.data.__schema;
     const named = (value: unknown) => isRecord(value) && typeof value.name === "string" && !!value.name.trim();
@@ -62,9 +68,11 @@ function parseIntrospectionResponse(body: string): IntrospectionData | null {
  * Check if a JSON response body indicates a GraphQL endpoint
  * with introspection disabled (common security practice).
  */
-function isIntrospectionDisabled(body: string): boolean {
+function isIntrospectionDisabled(body: string): boolean | typeof OVERSIZED {
+  if (!INTROSPECTION_CLAIM.test(body)) return false;
   try {
-    const parsed: unknown = JSON.parse(body);
+    const parsed: unknown = readJson(body);
+    if (parsed === OVERSIZED) return parsed;
     if (!isRecord(parsed) || !Array.isArray(parsed.errors)) return false;
 
     return parsed.errors.some(
@@ -101,15 +109,27 @@ export async function checkGraphql(
     method: "POST", timeout, body: INTROSPECTION_QUERY, retry: false, captureFullErrorBody: true,
     headers: { "Content-Type": "application/json", Accept: "application/graphql-response+json, application/json;q=0.9" },
   });
-  const responses = await Promise.all(GRAPHQL_PATHS.map(probe));
+  // Each answer is read as it arrives and its body let go. Five held while one is parsed are 26 MB, and twice that
+  // when a body has a character outside Latin-1.
+  const answers = await Promise.all(GRAPHQL_PATHS.map(async path => {
+    const response = await probe(path);
+    const complete = response.ok && !unmeasured(response);
+    const introspection = complete ? parseIntrospectionResponse(response.body) : null;
+    const body = complete ? response.body :
+      !response.ok && response.error.kind === "http_error" && response.error.statusCode === 400 &&
+      !response.response?.bodyIncomplete ? response.response?.body : undefined;
+    // A body too large to parse is too large for either reading, and one that answered is not a refusal.
+    const disabled = introspection === OVERSIZED ? introspection : !!body && !introspection && isIntrospectionDisabled(body);
+    return {
+      introspection, disabled, authDenied: authDenied(response), unmeasured: unmeasured(response),
+      budgetExhausted: !response.ok && response.error.kind === "request_budget_exhausted",
+    };
+  }));
 
   // Phase 1: Check for successful introspection (pass)
-  for (let i = 0; i < responses.length; i++) {
-    const response = responses[i];
-    if (!response.ok || unmeasured(response)) continue;
-
-    const introspection = parseIntrospectionResponse(response.body);
-    if (introspection) {
+  for (let i = 0; i < answers.length; i++) {
+    const { introspection } = answers[i];
+    if (introspection && typeof introspection === "object") {
       const capabilities: string[] = [];
       if (introspection.queryType) capabilities.push("query");
       if (introspection.mutationType) capabilities.push("mutation");
@@ -135,30 +155,25 @@ export async function checkGraphql(
   }
 
   // Phase 2: Check for introspection-disabled endpoints (partial)
-  for (let i = 0; i < responses.length; i++) {
-    const response = responses[i];
-    const body = response.ok && !unmeasured(response) ? response.body :
-      !response.ok && response.error.kind === "http_error" && response.error.statusCode === 400 &&
-      !response.response?.bodyIncomplete ? response.response?.body : undefined;
-    if (body && isIntrospectionDisabled(body)) {
-      return {
-        check: {
-          id,
-          label,
-          status: "partial",
-          detail: `GraphQL endpoint detected at ${GRAPHQL_PATHS[i]} (introspection disabled)`,
-          data: {
-            path: GRAPHQL_PATHS[i],
-            introspectionEnabled: false,
-          },
+  const refused = answers.findIndex(answer => answer.disabled === true);
+  if (refused !== -1) {
+    return {
+      check: {
+        id,
+        label,
+        status: "partial",
+        detail: `GraphQL endpoint detected at ${GRAPHQL_PATHS[refused]} (introspection disabled)`,
+        data: {
+          path: GRAPHQL_PATHS[refused],
+          introspectionEnabled: false,
         },
-        detected: true,
-      };
-    }
+      },
+      detected: true,
+    };
   }
 
   // Phase 3: Check for auth-protected endpoints (partial)
-  const i = responses.findIndex(authDenied);
+  const i = answers.findIndex(answer => answer.authDenied);
   if (i !== -1) {
     if (missingControl(await probe(new URL("milieu-graphql-control", new URL(GRAPHQL_PATHS[i], baseUrl)).pathname))) {
       return {
@@ -178,14 +193,14 @@ export async function checkGraphql(
     }
   }
 
-  // Phase 4: Budget starvation is not evidence of absence
-  if (responses.some(unmeasured)) {
+  // Phase 4: Budget starvation is not evidence of absence. A body too large to parse may be an endpoint's answer.
+  if (answers.some(answer => answer.disabled === OVERSIZED || answer.unmeasured)) {
     return {
       check: {
         id,
         label,
         status: "error",
-        detail: responses.some(r => !r.ok && r.error.kind === "request_budget_exhausted")
+        detail: answers.some(answer => answer.budgetExhausted)
           ? "GraphQL discovery incomplete: scan request budget exhausted" : "GraphQL discovery incomplete: a probe could not be measured",
       },
       detected: false,

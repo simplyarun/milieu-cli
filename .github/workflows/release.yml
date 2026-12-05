@@ -6,6 +6,10 @@ on:
         description: Exact package version to publish from the default branch
         required: true
         type: string
+      qualified_sha256:
+        description: SHA-256 of the tarball approved for publication
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -49,10 +53,12 @@ jobs:
         shell: bash
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
+          QUALIFIED_SHA256: ${{ inputs.qualified_sha256 }}
           TESTED_SHA256: ${{ needs.qualify.outputs.tarball_sha256 }}
         run: |
           tag=latest
           if [[ "$REQUESTED_VERSION" == *-* ]]; then tag=next; fi
           tarball="candidate/milieu-cli-$REQUESTED_VERSION.tgz"
+          [[ "$QUALIFIED_SHA256" =~ ^[0-9a-f]{64}$ && "$QUALIFIED_SHA256" == "$TESTED_SHA256" ]] || { echo "Qualified and CI package digests differ." >&2; exit 1; }
           printf '%s  %s\n' "$TESTED_SHA256" "$tarball" | sha256sum --check --strict
           npm publish "$tarball" --access public --ignore-scripts --provenance --tag "$tag"

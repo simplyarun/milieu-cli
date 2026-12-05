@@ -1,6 +1,7 @@
 import { parseReference } from "../../utils/url.js";
 import { mediaType } from "../../utils/http-types.js";
 import { httpGet } from "../../utils/http-client.js";
+import { readJson } from "../standards/probe-evidence.js";
 
 type Verification = "verified" | "external" | "invalid_binding" | "unavailable";
 export interface OAuthObservation {
@@ -67,7 +68,7 @@ async function document(url: URL, timeout: number): Promise<Record<string, unkno
   if (!response.ok || response.url !== url.href || response.status !== 200 || response.bodyIncomplete ||
       response.headers["content-range"] !== undefined || response.redirects.length || mediaType(response.headers) !== "application/json") return;
   try {
-    const data: unknown = JSON.parse(response.body);
+    const data: unknown = readJson(response.body);
     if (data && typeof data === "object" && !Array.isArray(data)) return data as Record<string, unknown>;
   } catch { /* An unreadable document cannot establish a binding. */ }
 }

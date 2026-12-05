@@ -17,11 +17,14 @@ vi.mock("../mcp.js", () => ({
 vi.mock("../json-ld.js", () => ({
   checkJsonLd: vi.fn(),
   extractJsonLdBlocks: vi.fn(() => ({ blockCount: 0, blocks: [], truncated: false, schemaOrgTypes: [], schemaOrgTypesTruncated: false })),
+  jsonLdScripts: vi.fn(() => []),
 }));
 vi.mock("../schema-org.js", () => ({
   checkSchemaOrg: vi.fn(),
+  itemtypes: vi.fn(() => []),
 }));
-vi.mock("../well-known.js", () => ({
+vi.mock("../well-known.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../well-known.js")>(),
   checkSecurityTxt: vi.fn(),
 }));
 vi.mock("../graphql.js", () => ({
@@ -85,7 +88,7 @@ function setupAllPass(): void {
     detected: true,
     hasWebhooks: false,
     hasCallbacks: false,
-    parsedSpec: null,
+    specText: null,
   });
   vi.mocked(checkGraphql).mockResolvedValue({
     check: makeCheck("pass", "graphql_endpoint"),
@@ -123,7 +126,7 @@ function setupAllFail(): void {
     detected: false,
     hasWebhooks: false,
     hasCallbacks: false,
-    parsedSpec: null,
+    specText: null,
   });
   vi.mocked(checkGraphql).mockResolvedValue({
     check: makeCheck("fail", "graphql_endpoint"),
@@ -214,7 +217,7 @@ describe("runStandardsBridge", () => {
       detected: true,
       hasWebhooks: false,
       hasCallbacks: false,
-      parsedSpec: null,
+      specText: null,
     });
     vi.mocked(checkGraphql).mockResolvedValue({
       check: makeCheck("pass", "graphql_endpoint"),
@@ -263,7 +266,7 @@ describe("runStandardsBridge", () => {
       detected: true,
       hasWebhooks: false,
       hasCallbacks: false,
-      parsedSpec: null,
+      specText: null,
     });
     vi.mocked(checkGraphql).mockResolvedValue({
       check: makeCheck("fail", "graphql_endpoint"),
@@ -342,13 +345,39 @@ describe("runStandardsBridge", () => {
     expect(ctx.shared.llmsTxtBody).toBeNull();
   });
 
+  it("stores the homepage's Terms link in ctx.shared, resolved against the page it was read from", async () => {
+    setupAllFail();
+    const ctx = makeCtx({ shared: { pageUrl: "https://example.com/en/", pageBody: '<a href="legal/terms">Terms</a>' } });
+    await runStandardsBridge(ctx);
+    expect(ctx.shared.pageTermsUrl).toBe("https://example.com/en/legal/terms");
+    const none = makeCtx({ shared: { pageBody: '<a href="/pricing">Pricing</a>' } });
+    await runStandardsBridge(none);
+    expect(none.shared.pageTermsUrl).toBeNull();
+  });
+
+  it("stores what the contact check reports of security.txt in ctx.shared, and not the file", async () => {
+    setupAllPass();
+    const body = "# policy\n".repeat(1000) + "Contact: mailto:test@example.com\nExpires: 2031-01-01T00:00:00.000Z\n";
+    vi.mocked(checkSecurityTxt).mockResolvedValue({ check: makeCheck("pass", "security_txt"), body });
+    const ctx = makeCtx();
+    await runStandardsBridge(ctx);
+    expect(ctx.shared.securityTxtContact).toEqual({
+      detail: "Contact info found in security.txt: mailto:test@example.com", data: { email: "test@example.com", url: null },
+    });
+    expect(JSON.stringify(ctx.shared)).not.toContain("# policy");
+    setupAllFail();
+    const none = makeCtx();
+    await runStandardsBridge(none);
+    expect(none.shared.securityTxtContact).toBeNull();
+  });
+
   it("stores openApiHasWebhooks and openApiHasCallbacks in ctx.shared", async () => {
     vi.mocked(checkOpenApi).mockResolvedValue({
       check: makeCheck("pass", "openapi_spec"),
       detected: true,
       hasWebhooks: true,
       hasCallbacks: true,
-      parsedSpec: null,
+      specText: null,
     });
     vi.mocked(checkGraphql).mockResolvedValue({ check: makeCheck("pass", "graphql_endpoint"), detected: true });
     vi.mocked(checkSitemap).mockResolvedValue({ check: makeCheck("pass", "sitemap"), urls: [], apiRelevantUrls: [] });

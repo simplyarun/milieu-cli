@@ -4,10 +4,26 @@ import type { DefaultTreeAdapterTypes } from "parse5";
 import type { Check } from "../../core/types.js";
 import { addTypeName, schemaOrgUrl } from "./json-ld.js";
 
-/** Combine JSON-LD observations from all graph nodes with Microdata on the same document. */
+/**
+ * Each distinct itemtype attribute of a page. A formatting element left open is rebuilt in every later paragraph,
+ * and its copies add nothing to the types.
+ */
+export function itemtypes(elements: Iterable<DefaultTreeAdapterTypes.Element>): string[] {
+  const read = new Set<string>();
+  for (const element of elements) {
+    const itemtype = element.attrs.find(attr => attr.name === "itemtype")?.value;
+    if (itemtype !== undefined) read.add(itemtype);
+  }
+  return [...read];
+}
+
+/**
+ * Combine JSON-LD observations from all graph nodes with Microdata on the same document: the page, or the itemtype
+ * attributes read from it.
+ */
 export function checkSchemaOrg(
-  html: string | Iterable<DefaultTreeAdapterTypes.Element>,
-  jsonLdCheck: { data?: { schemaOrgTypes?: string[]; schemaOrgTypesTruncated?: boolean } },
+  html: string | string[],
+  jsonLdCheck: { data?: { schemaOrgTypes?: string[]; schemaOrgTypesTruncated?: boolean; oversized?: true } },
 ): Check {
   const id = "schema_org";
   const label = "Schema.org Markup";
@@ -15,12 +31,7 @@ export function checkSchemaOrg(
   const sources: ("json-ld" | "microdata")[] = types.size ? ["json-ld"] : [];
   let truncated = jsonLdCheck.data?.schemaOrgTypesTruncated ?? false;
   let microdata = false;
-  const read = new Set<string>();
-  for (const element of typeof html === "string" ? htmlElements(html) : html) {
-    const itemtype = element.attrs.find(attr => attr.name === "itemtype")?.value;
-    // A formatting element left open is rebuilt in every later paragraph, and its copies add nothing to the types.
-    if (itemtype === undefined || read.has(itemtype)) continue;
-    read.add(itemtype);
+  for (const itemtype of typeof html === "string" ? itemtypes(htmlElements(html)) : html) {
     for (const token of itemtype.split(/\s+/)) {
       const url = parseReference(token);
       if (!url || !schemaOrgUrl(url) || url.search || url.hash) continue;
@@ -32,7 +43,8 @@ export function checkSchemaOrg(
   }
   if (microdata) sources.push("microdata");
   if (types.size === 0) {
-    return {
+    // A JSON-LD block too large to parse may hold the types.
+    return jsonLdCheck.data?.oversized ? { id, label, status: "error", detail: "JSON-LD block too large to inspect" } : {
       id,
       label,
       status: "fail",

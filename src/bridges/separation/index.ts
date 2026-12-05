@@ -53,16 +53,18 @@ export async function runSeparationBridge(
   const unread = incompleteHomepage(ctx.shared) || !!devDocsResult.routeSources?.docs.some(
     doc => doc.response.ok ? unmeasured(doc.response) : doc.response.error.kind === "body_too_large",
   );
-  const evidence = (check: Check): Check => unread && check.status === "fail"
+  // So does a link inventory that left links out, for the checks that read links.
+  const linksCut = contentSources.some(source => source.document?.linksCut);
+  const evidence = (check: Check, incomplete = unread): Check => incomplete && check.status === "fail"
     ? { ...check, status: "error", detail: ctx.shared.pageOverHtmlLimit
       ? "Homepage " + HTML_LIMIT_DETAIL : "One or more sources for this check could not be fully inspected." }
     : check;
 
   // Assemble checks array in order
   const checks: Check[] = [
-    evidence(apiPresenceCheck),
+    evidence(apiPresenceCheck, unread || linksCut),
     devDocsResult.check,
-    evidence(sdkRefsCheck),
+    evidence(sdkRefsCheck, unread || linksCut),
     evidence(webhookCheck),
   ];
 

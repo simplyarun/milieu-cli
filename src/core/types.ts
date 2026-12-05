@@ -103,9 +103,14 @@ export interface SharedState {
   /** The homepage body was withheld from parsing because its markup exceeds the node or formatting-nesting limit. */
   pageOverHtmlLimit?: boolean;
   robotsSitemaps?: string[];
+  /** robotsSitemaps may stop short of the Sitemap lines robots.txt declares: the list was cut, or the file was cut or not read. */
+  robotsSitemapsCut?: boolean;
   openApiCheck?: Check;
   graphqlCheck?: Check;
   openApiDocumentUrls?: string[];
+  /** The detected spec as JSON text, the form in which it crosses between bridges. */
+  openApiSpecText?: string | null;
+  /** That text parsed, in the bridges that read it. */
   openApiSpec?: ParsedOpenApiSpec | null;
   openApiDetected?: boolean;
   openApiDiscoveryIncomplete?: boolean;
@@ -114,8 +119,11 @@ export interface SharedState {
   graphqlDetected?: boolean;
   llmsTxtBody?: string | null;
   rootLlmsResponse?: HttpResponse;
-  securityTxtBody?: string | null;
+  /** What the contact check reports of security.txt, or null. Standards reads it, so that no later bridge holds the file. */
+  securityTxtContact?: Pick<Check, "detail" | "data"> | null;
   securityTxtIncomplete?: boolean;
+  /** The Terms link Standards found in the homepage it parsed, or null: Context holds the parsed spec and does not parse the page too. */
+  pageTermsUrl?: string | null;
 }
 
 /** Context shared across bridge checks during a single scan */

@@ -118,6 +118,14 @@ describe("checkSchemaOrg", () => {
     expect(checkSchemaOrg(html, check)).toMatchObject({ status: "pass", data: { types: ["Product"] } });
   });
 
+  it("is unmeasured when the only JSON-LD block was too large to inspect", () => {
+    const dense = `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","x":[${"{},".repeat(250_000)}{}]}</script>`;
+    // The block may hold the types.
+    expect(checkSchemaOrg(dense, checkJsonLd(dense))).toMatchObject({ status: "error", detail: "JSON-LD block too large to inspect" });
+    const microdata = '<div itemscope itemtype="https://schema.org/Organization"></div>' + dense;
+    expect(checkSchemaOrg(microdata, checkJsonLd(microdata))).toMatchObject({ status: "pass", data: { types: ["Organization"], sources: ["microdata"] } });
+  });
+
   it("integrates with real checkJsonLd output", () => {
     const html = `
       <html><head>

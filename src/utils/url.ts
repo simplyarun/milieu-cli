@@ -18,6 +18,14 @@ export interface NormalizeUrlErr {
 /** Discriminated union result -- never throws */
 export type NormalizeUrlResult = NormalizeUrlOk | NormalizeUrlErr;
 
+/**
+ * Longest URL a scan uses, measured after normalization. parseReference gives null for a longer one, so a check
+ * that reads a document's references neither requests, counts nor records it, and the HTTP client refuses one
+ * built any other way. Servers commonly refuse a longer request line, and a few copies of an unbounded one can
+ * outgrow a bridge report.
+ */
+export const MAX_URL_LENGTH = 8192;
+
 /** Inspect only the authority of a special URL before Node runs its IDNA conversion. */
 function hasOverlongHost(reference: string, base?: string): boolean {
   if (reference.length <= 63) return false;
@@ -46,26 +54,60 @@ function hasOverlongHost(reference: string, base?: string): boolean {
   return Array.from(host).length > 255 || labels.some(label => Array.from(label).length > 63);
 }
 
-/** Parse a reference read from an untrusted document. */
-export function parseReference(reference: string, base?: string): URL | null {
+function parseWithin(reference: string, base: string | undefined, maxLength: number): URL | null {
   if (hasOverlongHost(reference, base)) return null;
   const url = URL.parse(reference, base);
+  if (!url || !/^(?:https?|wss?|ftp|file):$/.test(url.protocol)) return url;
+  if (url.href.length > maxLength) return null;
   // IDNA conversion can lengthen even a short Unicode label.
-  if (url && /^(?:https?|wss?|ftp|file):$/.test(url.protocol) && url.hostname.length > 63 &&
+  if (url.hostname.length > 63 &&
       (url.hostname.length > 255 || url.hostname.split(".").some(label => label.length > 63))) return null;
+  return url;
+}
+
+/** Parse a reference read from an untrusted document. */
+export function parseReference(reference: string, base?: string): URL | null {
+  return parseWithin(reference, base, MAX_URL_LENGTH);
+}
+
+/**
+ * The base a `<base href>` gives a document's relative links. An href that does not parse leaves the document URL
+ * in place, as in HTML. One that parses to anything but an http(s) URL the scan can use gives no base (null): no
+ * link under it is one the scan follows, and resolving each link against it would read its whole length again.
+ *
+ * A base is usable when it fits up to the end of its path. No link inherits its fragment, and only an empty or
+ * fragment-only link inherits its query, so the fragment is dropped and a query that does not fit is cut just
+ * past the limit: such a link is still too long, as under the whole base, and every other link resolves as under it.
+ */
+export function documentBase(href: string, documentUrl?: string): string | null | undefined {
+  const base = parseWithin(href, documentUrl, Infinity);
+  if (!base) {
+    // A host too long to be one was refused unparsed. Parsing it here to learn whether it is valid would cost as much.
+    return hasOverlongHost(href, documentUrl) || URL.canParse(href, documentUrl) ? null : documentUrl;
+  }
+  if (base.protocol !== "https:" && base.protocol !== "http:") return null;
+  if (base.href.length <= MAX_URL_LENGTH) return base.href;
+  base.hash = "";
+  // "?" is escaped everywhere before the query of an http(s) URL.
+  const query = base.href.indexOf("?");
+  if ((query < 0 ? base.href.length : query) > MAX_URL_LENGTH) return null;
+  // Keep at least one character of the query: an empty one may not be inherited at all.
+  return base.href.slice(0, Math.max(MAX_URL_LENGTH + 1, query + 2));
+}
+
+/** The scan target a reference names within a length, or why it names none. */
+function scanTarget(input: string, base: string | undefined, maxLength: number): URL | string {
+  const url = parseWithin(input, base, maxLength);
+  if (!url) return "Invalid URL";
+  if (url.protocol !== "https:" && url.protocol !== "http:") return "Expected an HTTP or HTTPS URL";
+  if (url.username || url.password) return "URL credentials are unsupported";
   return url;
 }
 
 /** Only HTTP(S) requests without URL credentials are valid scan targets. */
 export function parseHttpUrl(input: string, base?: string): URL {
-  const url = parseReference(input, base);
-  if (!url) throw new TypeError("Invalid URL");
-  if (url.protocol !== "https:" && url.protocol !== "http:") {
-    throw new TypeError("Expected an HTTP or HTTPS URL");
-  }
-  if (url.username || url.password) {
-    throw new TypeError("URL credentials are unsupported");
-  }
+  const url = scanTarget(input, base, MAX_URL_LENGTH);
+  if (typeof url === "string") throw new TypeError(url);
   return url;
 }
 
@@ -111,14 +153,16 @@ export function normalizeUrl(input: string): NormalizeUrlResult {
       baseUrl: url.origin,
     };
   } catch {
+    // A typo is not what to look for in a target refused only for its length.
+    const tooLong: NormalizeUrlErr = { ok: false, error: `URL exceeds ${MAX_URL_LENGTH} characters in its encoded form.` };
+    if (typeof scanTarget(raw, undefined, Infinity) !== "string") return tooLong;
     // "staging:8443" parses as scheme "staging"; hint only when the https:// form it suggests is itself accepted.
     const generic = "Invalid URL. Provide an HTTP or HTTPS address without credentials.";
     if (!portMatch || isHostWithPort) return { ok: false, error: generic };
-    try {
-      parseHttpUrl("https://" + trimmed);
-    } catch {
-      return { ok: false, error: generic };
-    }
+    const suggested = scanTarget("https://" + trimmed, undefined, Infinity);
+    if (typeof suggested === "string") return { ok: false, error: generic };
+    // The hint would only lead to the form that is refused for its length.
+    if (suggested.href.length > MAX_URL_LENGTH) return tooLong;
     return { ok: false, error: `${generic.slice(0, -1)}; include the scheme for a host name without a dot, as in https://${trimmed}.` };
   }
 }
@@ -133,6 +177,25 @@ export function extractDomain(url: string): string {
   return new URL(url).hostname;
 }
 
+/**
+ * Whether `url` is on the scan origin or its canonical twin: the same host with or without a
+ * leading `www.`, on the same port, over the same scheme or upgraded from http to https.
+ * Sites commonly redirect between these. Any other host is a different site.
+ */
+export function sameSiteOrigin(url: URL, base: URL): boolean {
+  const host = (value: URL) => value.hostname.replace(/^www\./, "");
+  return (url.protocol === "https:" || url.protocol === "http:") &&
+    (url.protocol === base.protocol || base.protocol === "http:") &&
+    url.port === base.port && host(url) === host(base);
+}
+
+/** The origin a same-site homepage redirect landed on; otherwise the scan origin. */
+export function effectiveOrigin(baseUrl: string, pageUrl: string | undefined): string {
+  const base = new URL(baseUrl);
+  const page = pageUrl === undefined ? null : parseReference(pageUrl);
+  return page && sameSiteOrigin(page, base) ? page.origin : base.origin;
+}
+
 /** Result of successful redirect resolution */
 export interface ResolveRedirectOk {
   ok: true;
@@ -143,6 +206,8 @@ export interface ResolveRedirectOk {
 export interface ResolveRedirectErr {
   ok: false;
   error: string;
+  /** The target is a valid scan target in every respect but its length. */
+  tooLong?: true;
 }
 
 /** Discriminated union for redirect resolution */
@@ -164,10 +229,9 @@ export function resolveRedirectUrl(
     return { ok: false, error: "Empty Location header" };
   }
 
-  try {
-    const resolved = parseHttpUrl(trimmed, currentUrl).href;
-    return { ok: true, url: resolved };
-  } catch {
-    return { ok: false, error: "Invalid redirect URL" };
-  }
+  const target = scanTarget(trimmed, currentUrl, MAX_URL_LENGTH);
+  if (typeof target !== "string") return { ok: true, url: target.href };
+  // A target refused for its length alone may well exist: the scan declines to request it.
+  if (typeof scanTarget(trimmed, currentUrl, Infinity) !== "string") return { ok: false, error: "Redirect URL too long", tooLong: true };
+  return { ok: false, error: "Invalid redirect URL" };
 }

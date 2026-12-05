@@ -1,8 +1,9 @@
 import { mediaType } from "../../utils/http-types.js";
-import { isRecord, unmeasured } from "../standards/probe-evidence.js";
+import { OVERSIZED, isRecord, readJson, unmeasured } from "../standards/probe-evidence.js";
 import { looksLikeHtml } from "../../utils/html.js";
 import type { Check } from "../../core/types.js";
 import { httpGet } from "../../utils/http-client.js";
+import { CONTEXT_JSON_SIZE } from "./probe.js";
 
 export async function checkAgentsJson(baseUrl: string, timeout?: number): Promise<Check> {
   const id = "context_agents_json";
@@ -15,7 +16,12 @@ export async function checkAgentsJson(baseUrl: string, timeout?: number): Promis
   const mime = mediaType(result.headers);
   if (mime !== "text/html" && mime !== "application/xhtml+xml" && !looksLikeHtml(result.body)) {
     try {
-      if (isRecord(JSON.parse(result.body))) return { id, label, status: "pass", detail: "agents.json found with a JSON object", data };
+      const value = readJson(result.body, CONTEXT_JSON_SIZE);
+      // A body too large to parse may be the object, if it opens one. Any other body is not the object, whatever its length.
+      if (value === OVERSIZED && /^[ \t\n\r]*\{/.test(result.body)) {
+        return { id, label, status: "error", detail: "agents.json could not be fully measured", data: { ...data, measured: false } };
+      }
+      if (isRecord(value)) return { id, label, status: "pass", detail: "agents.json found with a JSON object", data };
     } catch { /* The published body must parse as JSON. */ }
   }
   return { id, label, status: "fail", detail: "agents.json did not contain a JSON object", data };

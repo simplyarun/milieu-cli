@@ -360,4 +360,23 @@ describe("runSeparationBridge", () => {
       ["error", "Homepage markup exceeds the parser's inspection limit"], ["pass", undefined]]);
   });
 
+  it("reports a missing link signal as unmeasured when a source's link inventory left links out", async () => {
+    const page = { ok: true as const, url: "https://example.com/", status: 200, headers: {}, body: "<p>Home</p>", redirects: [], durationMs: 1 };
+    const homeDocument = { links: [], markdownAlternates: [], linksCut: true, headings: "", text: "Home", webhookSignals: new Set<string>(),
+      passwordForm: false, hasForm: false };
+    vi.mocked(checkApiPresence).mockReturnValue(makeCheck("fail", "api_presence"));
+    vi.mocked(checkDeveloperDocs).mockResolvedValue({ check: makeCheck("fail", "developer_docs"), pages: [],
+      routeSources: { homeLinks: [], homeDocument, docs: [] } });
+    vi.mocked(checkSdkReferences).mockReturnValue(makeCheck("fail", "sdk_references"));
+    vi.mocked(checkWebhookSupport).mockReturnValue(makeCheck("fail", "webhook_support"));
+    const statuses = async (document: typeof homeDocument) => {
+      vi.mocked(checkDeveloperDocs).mockResolvedValue({ check: makeCheck("fail", "developer_docs"), pages: [],
+        routeSources: { homeLinks: [], homeDocument: document, docs: [] } });
+      return (await runSeparationBridge(makeCtx({ shared: { pageBody: page.body, pageResponse: page } }))).checks.map(check => check.status);
+    };
+    // Webhook signals are read from the markup itself, which was read in full.
+    expect(await statuses(homeDocument)).toEqual(["error", "fail", "error", "fail"]);
+    expect(await statuses({ ...homeDocument, linksCut: false })).toEqual(["fail", "fail", "fail", "fail"]);
+  });
+
 });

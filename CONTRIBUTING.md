@@ -10,7 +10,7 @@ Check IDs are saved-report keys. Use a unique lower-case snake_case ID for a new
 
 ## Publish a release
 
-The manual **Publish package** workflow accepts the exact version already in `package.json` on the default branch. It runs CI and publishes the same tarball tested on all three operating systems. Prereleases use the npm `next` tag. Stable versions use `latest`.
+The manual **Publish package** workflow accepts the exact version already in `package.json` on the default branch. Enter the SHA-256 of the tarball you qualified in `qualified_sha256`. The workflow runs CI and publishes only if that digest matches the package tested on all three operating systems. Prereleases use the npm `next` tag. Stable versions use `latest`.
 
 Before first use, configure the package's npm trusted publisher for this repository, GitHub Actions workflow `release.yml`, and environment `npm-publish`. Configure reviewers for that environment to control publication. The hosted publish job requests an OIDC token and produces npm provenance. [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
 

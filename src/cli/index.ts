@@ -2,6 +2,8 @@
 import ora from "ora";
 import { Command, CommanderError } from "commander";
 import { realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { scan } from "../core/scan.js";
@@ -97,7 +99,8 @@ export function buildProgram(): Command {
           return writeFailure({ kind: "invalid_options", message: "--threshold requires a number between 0 and 100" }, jsonMode);
         }
 
-        const spinner = jsonMode || quiet || !process.stderr.isTTY ? undefined : ora({ text: "Scanning...", ...(opts.color === false && { color: false }) }).start();
+        // ora treats 0 columns as a real width and then loops forever clearing lines.
+        const spinner = jsonMode || quiet || !process.stderr.isTTY || !((process.stderr.columns ?? 0) > 0) ? undefined : ora({ text: "Scanning...", ...(opts.color === false && { color: false }) }).start();
         let outcome;
         try {
           outcome = await scan(url, { ...options, onProgress: spinner ? stage => { spinner.text = stage; } : undefined });
@@ -120,6 +123,9 @@ export function buildProgram(): Command {
         if (result.bridges[0].abort) {
           process.exitCode = 1;
           if (!jsonMode && !quiet) process.stderr.write("Target unreachable: " + terminalText(result.bridges[0].abortReason ?? "unknown") + "\n");
+        } else if (result.bridges[0].status === "not_evaluated") {
+          process.exitCode = 1;
+          if (!jsonMode && !quiet) process.stderr.write("Reachability not evaluated: " + terminalText(result.bridges[0].message ?? "unknown") + "\n");
         }
         if (threshold !== undefined && result.overallScore < threshold) {
           process.exitCode = 1;
@@ -159,14 +165,17 @@ export function buildProgram(): Command {
   return program;
 }
 
-// Resolve npm bin symlinks. Embedded callers may have no script on disk.
-let entry: string | undefined;
+// Resolve argv[1] as Node resolves its entry point (extensionless or directory
+// paths, npm bin symlinks). Compare real paths on both sides because
+// --preserve-symlinks-main keeps the symlink in import.meta.url. Embedded
+// callers may have no script on disk.
+let isMain = false;
 try {
-  if (process.argv[1]) entry = realpathSync(process.argv[1]);
+  if (process.argv[1]) isMain = realpathSync(createRequire(import.meta.url).resolve(resolve(process.argv[1]))) === realpathSync(fileURLToPath(import.meta.url));
 } catch {
   // No on-disk entry point.
 }
-if (entry === fileURLToPath(import.meta.url)) {
+if (isMain) {
   try {
     await buildProgram().parseAsync(process.argv);
   } catch (error) {

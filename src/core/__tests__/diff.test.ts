@@ -201,6 +201,18 @@ describe("offline scan report comparison", () => {
     expect(compareReports(old, renamed).findings.map(f => f.kind)).toEqual(["inconclusive"]);
   });
 
+  it("does not report links missing from a cut sample as removed", () => {
+    const kept = site + "/docs/a";
+    const cut = site + "/docs/b";
+    const base = report([3, docs([kept, cut], [])]);
+    const head = report([3, docs([kept], [], { linkedUrlsTotal: 2, linkedUrlsTruncated: true })]);
+    expect(compareReports(base, head).findings).toMatchObject([
+      { checkId: "developer_docs", kind: "inconclusive", target: "/docs/b", before: "linked", after: "linked evidence incomplete" },
+    ]);
+    expect(compareReports(head, head).findings).toEqual([]);
+    expect(parseScanReport(JSON.parse(JSON.stringify(head))).bridges[2].checks[0].data).toMatchObject({ linkedUrlsTruncated: true });
+  });
+
   it("keeps registry availability changes inconclusive and reports the setting separately", () => {
     const a = report([2, check("openapi_spec", "partial", { registry: "apis.guru", registryState: "listed" })]);
     const b = report([2, check("openapi_spec", "fail", { measured: true, registryState: "disabled" })]);

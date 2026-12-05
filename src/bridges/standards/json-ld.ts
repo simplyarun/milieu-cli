@@ -2,6 +2,7 @@ import type { DefaultTreeAdapterTypes } from "parse5";
 import type { Check } from "../../core/types.js";
 import { htmlElements } from "../../utils/html.js";
 import { isRecord } from "../../utils/record.js";
+import { OVERSIZED, readJson } from "./probe-evidence.js";
 import { parseReference } from "../../utils/url.js";
 
 const MAX_BLOCKS = 32;
@@ -24,6 +25,8 @@ type JsonLdEvidence = {
   truncated: boolean;
   schemaOrgTypes: string[];
   schemaOrgTypesTruncated: boolean;
+  /** A block was too large to parse, so the blocks and types found are not all the page holds. */
+  oversized?: true;
 };
 
 function diagnosticName(name: string): string {
@@ -59,24 +62,40 @@ function projectContext(raw: unknown): ActiveContext {
   return first;
 }
 
-export function extractJsonLdBlocks(elements: Iterable<DefaultTreeAdapterTypes.Element>): JsonLdEvidence {
+/**
+ * The text of each JSON-LD script. A page's tree can take half a bridge's heap and so can one block once it is
+ * parsed, so the text is read apart from the parsing: a caller that holds the tree lets it go between the two.
+ */
+export function jsonLdScripts(elements: Iterable<DefaultTreeAdapterTypes.Element>): string[] {
+  const scripts: string[] = [];
+  for (const element of elements) {
+    if (element.tagName !== "script") continue;
+    const mime = element.attrs.find(attr => attr.name === "type")?.value.split(";")[0].trim().toLowerCase();
+    if (mime === "application/ld+json") scripts.push(element.childNodes.map(node => "value" in node ? node.value : "").join(""));
+  }
+  return scripts;
+}
+
+export function extractJsonLdBlocks(scripts: Iterable<string>): JsonLdEvidence {
   const blocks: JsonLdBlock[] = [];
   const schemaOrgTypes = new Set<string>();
   let blockCount = 0;
   let truncated = false;
   let schemaOrgTypesTruncated = false;
-  for (const element of elements) {
-    if (element.tagName !== "script") continue;
-    const mime = element.attrs.find(attr => attr.name === "type")?.value.split(";")[0].trim().toLowerCase();
-    if (mime !== "application/ld+json") continue;
-    const text = element.childNodes.map(node => "value" in node ? node.value : "").join("");
+  let oversized = false;
+  for (const text of scripts) {
     let value: unknown;
-    try { value = JSON.parse(text.trimStart()); } catch { continue; }
+    try { value = readJson(text.trimStart()); } catch { continue; }
+    if (value === OVERSIZED) {
+      oversized = true;
+      continue;
+    }
     const nodes: { value: unknown; context: ActiveContext }[] = [{ value, context: NO_CONTEXT }];
     while (nodes.length) {
       const { value, context } = nodes.pop()!;
       if (Array.isArray(value)) {
-        for (let i = value.length - 1; i >= 0; i--) nodes.push({ value: value[i], context });
+        // Only what can hold a type is queued: a list of a million numbers would queue a million entries.
+        for (let i = value.length - 1; i >= 0; i--) if (typeof value[i] === "object") nodes.push({ value: value[i], context });
         continue;
       }
       if (!isRecord(value)) continue;
@@ -100,14 +119,17 @@ export function extractJsonLdBlocks(elements: Iterable<DefaultTreeAdapterTypes.E
       }
     }
   }
-  return { blockCount, blocks, truncated, schemaOrgTypes: [...schemaOrgTypes], schemaOrgTypesTruncated };
+  return { blockCount, blocks, truncated: truncated || oversized, schemaOrgTypes: [...schemaOrgTypes], schemaOrgTypesTruncated, ...(oversized && { oversized }) };
 }
 
 export function checkJsonLd(html: string | JsonLdEvidence): Check & { data?: JsonLdEvidence } {
   const id = "json_ld";
   const label = "JSON-LD Structured Data";
-  const data = typeof html === "string" ? extractJsonLdBlocks(htmlElements(html)) : html;
-  if (!data.blockCount) return { id, label, status: "fail", detail: "No JSON-LD structured data found" };
+  const data = typeof html === "string" ? extractJsonLdBlocks(jsonLdScripts(htmlElements(html))) : html;
+  if (!data.blockCount) {
+    return data.oversized ? { id, label, status: "error", detail: "JSON-LD block too large to inspect", data }
+      : { id, label, status: "fail", detail: "No JSON-LD structured data found" };
+  }
   const types = data.blocks.flatMap(block => block.type).join(", ");
   const summary = types.length <= 1024 ? types : types.slice(0, 1023) + "…";
   const detail = `${data.blockCount} JSON-LD block${data.blockCount === 1 ? "" : "s"} found: ${summary}${data.truncated ? " (sample)" : ""}`;

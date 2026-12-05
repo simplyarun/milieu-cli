@@ -5,7 +5,7 @@ import type {
 import type { HttpFailure, HttpResponse, HttpSuccess } from "./http-types.js";
 import { validateDns, type DnsCache } from "./ssrf.js";
 import { readBodyBytes, readBodyStream } from "./response-body.js";
-import { parseHttpUrl, resolveRedirectUrl } from "./url.js";
+import { MAX_URL_LENGTH, parseHttpUrl, resolveRedirectUrl } from "./url.js";
 import { getVersion } from "../core/version.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Agent, fetch as undiciFetch } from "undici";
@@ -212,10 +212,10 @@ function classifyFetchError(error: unknown, url: string): HttpFailure {
     if (/^(ETIMEDOUT|UND_ERR_(CONNECT|HEADERS|BODY)_TIMEOUT)$/.test(code)) {
       return { ok: false, error: { kind: "timeout", message: `Request timed out (${code})`, url } };
     }
-    if (/^(ECONNRESET|EHOSTUNREACH|ENETUNREACH|EPIPE|UND_ERR_SOCKET)$/.test(code)) {
+    if (/^(ECONNRESET|ECONNABORTED|EHOSTUNREACH|EHOSTDOWN|ENETUNREACH|ENETDOWN|EADDRNOTAVAIL|EPIPE|UND_ERR_SOCKET)$/.test(code)) {
       return { ok: false, error: { kind: "network_error", message: `Connection failed (${code})`, url } };
     }
-    if (/^(CERT_|UNABLE_TO_|ERR_TLS_|ERR_SSL_)|SELF_SIGNED_CERT/.test(code)) {
+    if (/^(CERT_|UNABLE_TO_|ERR_TLS_|ERR_SSL_)|SELF_SIGNED_CERT|^EPROTO$/.test(code)) {
       return { ok: false, error: { kind: "ssl_error", message: `TLS error: ${code}`, url } };
     }
     return { ok: false, error: { kind: "unknown", message: `${String(error)} (${code})`, url } };
@@ -345,17 +345,22 @@ async function fetchOnce(
           };
         }
         const resolved = resolveRedirectUrl(location, currentUrl);
+        // A direct-only read was answered by this redirect. Where the scan declines to follow a redirect it would
+        // otherwise follow, past a chain's limit or to a target too long to request, the answer is unknown.
+        const answered = options.maxRedirects === 0 && { statusCode: response.status };
         if (!resolved.ok) {
           return {
             ok: false,
-            error: { kind: "http_error", message: `Invalid redirect: ${resolved.error}`, statusCode: response.status, url: currentUrl },
+            error: resolved.tooLong
+              ? { kind: "http_error", message: `Redirect URL too long (max ${MAX_URL_LENGTH})`, ...answered, url: currentUrl }
+              : { kind: "http_error", message: `Invalid redirect: ${resolved.error}`, statusCode: response.status, url: currentUrl },
           };
         }
 
         if (redirects.length >= options.maxRedirects) {
           return {
             ok: false,
-            error: { kind: "http_error", message: `Too many redirects (max ${options.maxRedirects})`, url: currentUrl },
+            error: { kind: "http_error", message: `Too many redirects (max ${options.maxRedirects})`, ...answered, url: currentUrl },
           };
         }
 

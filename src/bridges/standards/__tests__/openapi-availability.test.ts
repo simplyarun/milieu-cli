@@ -134,7 +134,7 @@ describe("Protected and registry-listed OpenAPI contracts", () => {
     );
     const result = await checkOpenApi("https://example.com");
     expect(result.check.status).toBe("error");
-    expect(result.parsedSpec).toBeNull();
+    expect(result.specText).toBeNull();
   });
 
   // --- APIs.guru Registry Tests ---
@@ -170,7 +170,7 @@ describe("Protected and registry-listed OpenAPI contracts", () => {
     });
     expect(result.hasWebhooks).toBe(false);
     expect(result.hasCallbacks).toBe(false);
-    expect(result.parsedSpec).toBeNull();
+    expect(result.specText).toBeNull();
   });
 
   it("falls back to swaggerYamlUrl when swaggerUrl is absent in registry response", async () => {

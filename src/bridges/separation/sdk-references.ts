@@ -2,7 +2,7 @@ import { linkedRegistry, REGISTRY_PATTERNS } from "../../utils/package-registry.
 import { parseReference } from "../../utils/url.js";
 import { isHtmlMediaType, mediaType } from "../../utils/http-types.js";
 import type { Check, HttpSuccess } from "../../core/types.js";
-import { classifyDoc, htmlLinks, sourceDocument, isMarkdownSource, type DiscoverySource, type PublishedSources } from "./published-routes.js";
+import { classifyDoc, htmlLinks, sourceDocument, isMarkdownSource, urlSample, type DiscoverySource, type PublishedSources } from "./published-routes.js";
 
 export { linkedRegistry } from "../../utils/package-registry.js";
 
@@ -36,10 +36,12 @@ function collectPackageLinks(sources: DiscoverySource[], inputs?: PageInputs) {
   }
   if (inputs) {
     if (inputs.homepage) inspect(inputs.homepage, inputs.docs?.homeLinks);
+    // A registry link could be among the links an inventory left out.
+    if (inputs.docs?.homeDocument?.linksCut) complete = false;
     for (const doc of inputs.docs?.docs ?? []) {
       const state = doc.state ?? classifyDoc(doc, inputs.homepage?.url, inputs.homepage?.body);
       if (state === "verified" && doc.response.ok) inspect(doc.response, doc.document?.links);
-      if (state === "incomplete" || state === "unverified") complete = false;
+      if (state === "incomplete" || state === "unverified" || (state === "verified" && doc.document?.linksCut)) complete = false;
     }
   } else {
     // Standalone callers may have only the page body. Absolute hrefs still have a destination.
@@ -47,7 +49,10 @@ function collectPackageLinks(sources: DiscoverySource[], inputs?: PageInputs) {
       if (!isMarkdownSource(source)) collect(sourceDocument(source).links);
     }
   }
-  const evidence = { packageLinks: [...links].sort(), packageLinkPages: [...pages].sort(), packageLinksComplete: complete };
+  const packageLinks = urlSample("packageLinks", [...links].sort());
+  // milieu diff reads an incomplete inventory as inconclusive, which a cut sample is.
+  const evidence = { ...packageLinks, packageLinkPages: [...pages].sort(),
+    packageLinksComplete: complete && packageLinks.packageLinksTruncated !== true };
   return { evidence, linkedRegistries };
 }
 

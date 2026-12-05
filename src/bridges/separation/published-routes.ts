@@ -1,7 +1,7 @@
 import { isHtmlMediaType, isMarkdownMediaType, mediaType } from "../../utils/http-types.js";
 import type { DefaultTreeAdapterTypes } from "parse5";
 import { looksLikeHtml, parseHtml } from "../../utils/html.js";
-import { parseReference } from "../../utils/url.js";
+import { documentBase, parseReference } from "../../utils/url.js";
 import type { Check, ContentSource, HttpResponse, HttpSuccess } from "../../core/types.js";
 
 /** Well-known paths for developer documentation */
@@ -24,6 +24,27 @@ export function isDeveloperDocsLink(url: URL): boolean {
 export function relatedHost(url: URL, site: URL): boolean {
   const domain = site.hostname.replace(/^www\./i, "");
   return url.hostname === domain || url.hostname.endsWith("." + domain);
+}
+
+// A clipped URL names a different resource, so a longer one is counted but left out of a stored sample.
+export const MAX_RECORDED_URL = 2048;
+const MAX_RECORDED_URLS = 100;
+// Keeps the sum of Bridge 3's samples well inside the worker's 2 MiB report limit.
+const MAX_RECORDED_CHARS = 32_768;
+
+/** Report fields for a deduplicated inventory: a bounded sample under `field`, its total, and a flag when cut. */
+export function urlSample(field: string, urls: Iterable<string>): Record<string, unknown> {
+  const sample: string[] = [];
+  let total = 0;
+  let chars = 0;
+  for (const url of urls) {
+    total++;
+    if (sample.length < MAX_RECORDED_URLS && url.length <= MAX_RECORDED_URL && chars + url.length <= MAX_RECORDED_CHARS) {
+      sample.push(url);
+      chars += url.length;
+    }
+  }
+  return { [field]: sample, [field + "Total"]: total, ...(sample.length < total && { [field + "Truncated"]: true }) };
 }
 
 export interface DiscoverySource extends ContentSource {
@@ -62,7 +83,16 @@ export function safeUrl(url: URL): boolean {
   return (url.protocol === "https:" || url.protocol === "http:") && !url.search && !url.username && !url.password;
 }
 
-export function readDocument(body: string, documentUrl?: string) {
+/**
+ * What the resolved links of one document may hold, each counted as its length plus the 300 bytes a URL takes. A
+ * relative link under a base or page URL near the length limit resolves to that length: 15,000 of them, 300 KB of
+ * markup, once held 120 MB.
+ */
+const DOC_LINKS_SIZE = 2 * 1024 * 1024;
+/** The homepage's links are the ones the report counts, and its body may be five times a docs page's. */
+export const HOME_LINKS_SIZE = 8 * DOC_LINKS_SIZE;
+
+export function readDocument(body: string, documentUrl?: string, linksSize = DOC_LINKS_SIZE) {
   const document = parseHtml(body);
   type Node = DefaultTreeAdapterTypes.ChildNode;
   const nodes: { node: Node; heading: boolean; form: boolean; anchor: boolean }[] =
@@ -74,7 +104,7 @@ export function readDocument(body: string, documentUrl?: string) {
   let passwordForm = false;
   let hasForm = false;
   const webhookSignals = new Set<string>();
-  let base: string | undefined;
+  let base: string | null | undefined;
   while (nodes.length) {
     const { node, heading, form, anchor } = nodes.pop()!;
     if (node.nodeName === "#text" && "value" in node) {
@@ -91,7 +121,7 @@ export function readDocument(body: string, documentUrl?: string) {
       ["template", "script", "style", "noscript"].includes(tag) || node.attrs.some(a => a.name === "hidden")) continue;
     const attr = (name: string) => node.attrs.find(a => a.name === name)?.value;
     const href = attr("href");
-    if (tag === "base" && href !== undefined) base ??= parseReference(href, documentUrl)?.href ?? documentUrl;
+    if (tag === "base" && href !== undefined && base === undefined) base = documentBase(href, documentUrl);
     if (tag === "a" && href) {
       hrefs.add(href);
       if (/webhook/i.test(href)) webhookSignals.add("webhook link");
@@ -107,17 +137,24 @@ export function readDocument(body: string, documentUrl?: string) {
       nodes.push({ node: node.childNodes[i], heading: heading || /^(title|h[1-6])$/.test(tag), form: form || tag === "form", anchor: anchor || tag === "a" });
     }
   }
+  let room = linksSize;
   function resolve(raw: Set<string>) {
     const urls = new Map<string, URL>();
     for (const href of raw) {
-      const url = parseReference(href, base ?? documentUrl);
+      // Under a base the scan cannot use (null), only an absolute link resolves.
+      const url = parseReference(href, base === null ? undefined : base ?? documentUrl);
       if (!url || !["http:", "https:"].includes(url.protocol)) continue;
       url.hash = "";
+      if (urls.has(url.href)) continue;
+      if ((room -= url.href.length + 300) < 0) break;
       urls.set(url.href, url);
     }
     return [...urls.values()];
   }
-  return { links: resolve(hrefs), markdownAlternates: resolve(alternates), headings: headings.join(" "), text: visible.join(" "), webhookSignals, passwordForm, hasForm };
+  const markdownAlternates = resolve(alternates);
+  const links = resolve(hrefs);
+  // linksCut: a link was left out, so a check that finds nothing among those kept has not measured a miss.
+  return { links, markdownAlternates, linksCut: room < 0, headings: headings.join(" "), text: visible.join(" "), webhookSignals, passwordForm, hasForm };
 }
 
 export function htmlLinks(body: string, documentUrl?: string): URL[] {
@@ -197,13 +234,16 @@ export function contractRoutes(
     routes.set(published.source + "\n" + published.target, { source: published.source, target: published.target });
   }
   const catalogVerified = routes.size > 0;
+  // A route left out of the stored inventory makes it incomplete, so milieu diff cannot read it as removed.
+  const stored = () => [...routes.values()].filter(route => route.source.length <= MAX_RECORDED_URL && route.target.length <= MAX_RECORDED_URL);
   // A hit at a guessed path proves the contract exists, but supplies no published route.
-  const capability = { id: "openapi-description", label: "Discover the OpenAPI contract", routes: [...routes.values()] };
+  const capability = { id: "openapi-description", label: "Discover the OpenAPI contract", routes: stored() };
   if (!homepage || !sources || !cleanFetch(homepage) || !isCompleteHtml(homepage)) {
     return { capabilities: [capability], complete: false, catalogVerified };
   }
 
-  let complete = true;
+  // A route could be among the links an inventory left out.
+  let complete = !sources.homeDocument?.linksCut;
   const targets = new Set(verifiedUrls);
   function inspectLinks(source: string, links: URL[]) {
     for (const link of links) {
@@ -237,8 +277,10 @@ export function contractRoutes(
     if (readDocs.has(doc.response.url)) continue;
     readDocs.add(doc.response.url);
     const source = new URL(doc.response.url);
-    inspectLinks(source.origin + source.pathname, (doc.document ?? readDocument(doc.response.body, source.href)).links);
+    const document = doc.document ?? readDocument(doc.response.body, source.href);
+    if (document.linksCut) complete = false;
+    inspectLinks(source.origin + source.pathname, document.links);
   }
-  capability.routes = [...routes.values()];
-  return { capabilities: [capability], complete, catalogVerified };
+  capability.routes = stored();
+  return { capabilities: [capability], complete: complete && capability.routes.length === routes.size, catalogVerified };
 }

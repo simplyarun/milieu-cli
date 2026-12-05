@@ -1,6 +1,6 @@
 import { parseReference } from "../../utils/url.js";
 import type { Check } from "../../core/types.js";
-import { isMarkdownSource, markdownLinks, relatedHost, sourceDocument, type DiscoverySource } from "./published-routes.js";
+import { HOME_LINKS_SIZE, isMarkdownSource, markdownLinks, relatedHost, sourceDocument, urlSample, type DiscoverySource } from "./published-routes.js";
 
 const API_HEADERS = [
   "x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset", "x-api-key", "x-api-version",
@@ -24,20 +24,27 @@ export function checkApiPresence(
 
   const site = new URL(baseUrl);
   const apiLinks = new Set<string>();
+  // Markdown links are resolved where they stand, and a relative one under a long page URL records that URL's length:
+  // 20,000 of them in an llms.txt of 220 KB once held 160 MB. Links past this many characters are not read.
+  let room = HOME_LINKS_SIZE;
   function record(url: URL | null) {
     if (!url || !["http:", "https:"].includes(url.protocol) || !relatedHost(url, site) ||
         !/^\/api(?:\/|\.|$)/i.test(url.pathname) || url.username || url.password) return;
-    apiLinks.add(url.origin === site.origin ? url.pathname : url.origin + url.pathname);
+    const link = url.origin === site.origin ? url.pathname : url.origin + url.pathname;
+    if (!apiLinks.has(link) && (room -= link.length + 64) >= 0) apiLinks.add(link);
   }
   for (const source of sources) {
     if (isMarkdownSource(source)) {
-      for (const match of markdownLinks(source.content)) record(parseReference(match[2], source.url ?? baseUrl));
+      for (const match of markdownLinks(source.content)) {
+        if (room < 0) break;
+        record(parseReference(match[2], source.url ?? baseUrl));
+      }
     } else {
       for (const url of (source.document ?? sourceDocument({ ...source, url: source.url ?? baseUrl })).links) record(url);
     }
   }
   if (apiLinks.size) signals.push("API links found");
   return signals.length
-    ? { id, label, status: "pass", detail: "API presence detected: " + signals.join(", "), data: { signals, apiLinks: [...apiLinks], apiHeaders } }
+    ? { id, label, status: "pass", detail: "API presence detected: " + signals.join(", "), data: { signals, ...urlSample("apiLinks", apiLinks), apiHeaders } }
     : { id, label, status: "fail", detail: "No API presence signals detected" };
 }

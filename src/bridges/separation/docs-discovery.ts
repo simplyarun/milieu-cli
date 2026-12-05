@@ -5,7 +5,7 @@ import { isHtmlMediaType, mediaType } from "../../utils/http-types.js";
 import { httpGet } from "../../utils/http-client.js";
 import { gradeLlmsIndex } from "../standards/llms-txt.js";
 import { isMarkdownContentType } from "../standards/markdown-negotiation.js";
-import { completeRepresentation, safeUrl, type DocFetch } from "./published-routes.js";
+import { completeRepresentation, MAX_RECORDED_URL, safeUrl, type DocFetch } from "./published-routes.js";
 
 export const DOCS_BODY_LIMIT = 1_048_576;
 
@@ -28,22 +28,35 @@ function stateOf(response: HttpResponse) {
   return response.error.kind === "http_error" && (status === 404 || status === 410) ? "absent" : "incomplete";
 }
 
+const MAX_INDEX_LINKS = 32;
+
+/** The first distinct guide links of an index, and whether any link was left out of them. */
 function markdownLinks(body: string, base: string) {
   const links = new Set<string>();
+  let truncated = false;
   // llms.txt section entries are Markdown list items containing a link.
   for (const match of body.matchAll(/^[ \t]*[-*+][ \t]+\[[^\]\r\n]*\]\([ \t]*(?:<([^>\r\n]+)>|([^\s)]+))(?:[ \t][^)\r\n]*)?\)/gm)) {
     const url = parseReference(match[1] ?? match[2], base);
-    if (url && safeUrl(url)) links.add(url.origin + url.pathname);
-    if (links.size >= 32) break;
+    if (!url || !safeUrl(url)) continue;
+    const link = url.origin + url.pathname;
+    if (link.length > MAX_RECORDED_URL) { truncated = true; continue; }
+    if (links.has(link)) continue;
+    // A true total would hold every distinct link of a body of up to 5 MiB in memory.
+    if (links.size === MAX_INDEX_LINKS) return { links: [...links], truncated: true };
+    links.add(link);
   }
-  return [...links];
+  return { links: [...links], truncated };
 }
 
-/** Only the first eligible published docs page contributes supplementary reads. */
+/**
+ * Only the first eligible published docs page contributes supplementary reads. They stay on that page's origin;
+ * `siteOrigins` are the origins a cached response may have crossed on its way there.
+ */
 export async function discoverDocsFormats(
-  doc: DocFetch & { response: HttpSuccess }, origin: string, cache: Map<string, HttpResponse>, timeout?: number,
+  doc: DocFetch & { response: HttpSuccess }, siteOrigins: string[], cache: Map<string, HttpResponse>, timeout?: number,
 ) {
   const page = new URL(doc.response.url);
+  const origin = page.origin;
   const pageMarkdown = isMarkdownContentType(doc.response.headers) && !looksLikeHtml(doc.response.body);
   const anchors = doc.document?.links ?? [];
   const explicit = anchors.find(url => safeUrl(url) && url.origin === origin && /\/llms\.txt$/i.test(url.pathname));
@@ -58,7 +71,7 @@ export async function discoverDocsFormats(
     }
     const state = result.ok && [...result.redirects, result.url].some(address => {
       const hop = new URL(address);
-      return hop.origin !== origin || !safeUrl(hop);
+      return !siteOrigins.includes(hop.origin) || !safeUrl(hop);
     }) ? "incomplete" : stateOf(result);
     return { result, state };
   }
@@ -66,9 +79,10 @@ export async function discoverDocsFormats(
   const indexResult = index.result;
   const graded = indexResult.ok && index.state === "complete" && !looksLikeHtml(indexResult.body)
     ? gradeLlmsIndex(indexResult) : undefined;
-  const links = graded?.body && indexResult.ok ? markdownLinks(graded.body, indexResult.url) : [];
+  const { links, truncated } = graded?.body && indexResult.ok ? markdownLinks(graded.body, indexResult.url) : { links: [], truncated: false };
   const hasHeading = graded?.body && /^#\s+\S/.test(graded.body.trim());
-  const indexVerified = Boolean(hasHeading && (graded?.check.status === "pass" || links.length));
+  // A link left out of the stored list was still found.
+  const indexVerified = Boolean(hasHeading && (graded?.check.status === "pass" || links.length || truncated));
   const indexState = index.state === "complete" ? (indexVerified ? "verified" : "unverified") : index.state;
   const alternate = doc.document?.markdownAlternates.find(url => url.origin === origin && safeUrl(url));
   let markdown: { url: string; source: string; state: string } | undefined;
@@ -80,5 +94,5 @@ export async function discoverDocsFormats(
     markdown = { url: alternate.href, source: "published-alternate", state: state === "complete" ? (verified ? "verified" : "unverified") : state };
   }
   return { pageUrl: page.href, index: { url: indexUrl.href, source: explicit ? "published-link" : "docs-path",
-    state: indexState, links, ...(!indexResult.ok && { errorKind: indexResult.error.kind }) }, ...(markdown && { markdown }) };
+    state: indexState, links, ...(truncated && { linksTruncated: true }), ...(!indexResult.ok && { errorKind: indexResult.error.kind }) }, ...(markdown && { markdown }) };
 }

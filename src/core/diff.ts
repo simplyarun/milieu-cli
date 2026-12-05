@@ -177,7 +177,8 @@ function docsChannel(check: Check, scannedOrigin: string, kind: "linked" | "fetc
   const data = check.data;
   const urls = strings(kind === "linked" ? data?.linkedUrls : data?.fetchedUrls);
   const targets = urls?.map(url => targetKey(url, scannedOrigin));
-  const complete = (kind === "linked" ? data?.linksMeasured : data?.fetchesComplete) === true;
+  // A cut sample of links does not show which links the site removed.
+  const complete = (kind === "linked" ? data?.linksMeasured === true && data.linkedUrlsTruncated !== true : data?.fetchesComplete === true);
   if (!targets || targets.some(key => key === undefined)) return { complete: false };
   return { targets: new Set(targets as string[]), complete };
 }

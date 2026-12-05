@@ -1,8 +1,8 @@
 import { parseReference } from "../../utils/url.js";
 import { mediaType } from "../../utils/http-types.js";
-import { isRecord } from "../standards/probe-evidence.js";
+import { OVERSIZED, isRecord, readJson } from "../standards/probe-evidence.js";
 import type { Check, ScanContext } from "../../core/types.js";
-import { observeProbe, readProbe, type Probe, type ProbeCache } from "./probe.js";
+import { CONTEXT_JSON_SIZE, observeProbe, readProbe, type Probe, type ProbeCache } from "./probe.js";
 
 import { observeOAuth } from "./oauth-metadata.js";
 
@@ -21,7 +21,11 @@ function gradeRejection(
   if (response.headers["www-authenticate"]) signals.push("www-authenticate");
   if (contentType === "application/json" || contentType.endsWith("+json")) {
     try {
-      const parsed: unknown = JSON.parse(response.body);
+      const parsed: unknown = readJson(response.body, CONTEXT_JSON_SIZE);
+      if (parsed === OVERSIZED) {
+        return { id, label, status: "error", detail: "Authentication rejection body too large to inspect",
+          data: { ...probe, measurement: "unmeasured", signals: [] } };
+      }
       if (isRecord(parsed)) {
         signals.push("json_error_body");
         const fields = [...Object.entries(parsed), ...Object.entries(isRecord(parsed.error) ? parsed.error : {})];

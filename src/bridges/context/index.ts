@@ -25,7 +25,6 @@ export async function runContextBridge(ctx: ScanContext): Promise<BridgeResult<5
   const spec = hasSpec ? ctx.shared.openApiSpec ?? undefined : undefined;
   const llmsTxtBody = ctx.shared.llmsTxtBody ?? null;
   const pageBody = ctx.shared.pageBody ?? null;
-  const securityTxtBody = ctx.shared.securityTxtBody ?? null;
 
   const cache: ProbeCache = new Map();
   const [rate, authLegibilityCheck, agentsJsonCheck] = await Promise.all([
@@ -34,9 +33,9 @@ export async function runContextBridge(ctx: ScanContext): Promise<BridgeResult<5
 
   // Synchronous checks
   const authClarityCheck = checkAuthClarity(spec);
-  const tosCheck = checkTosUrl(spec, llmsTxtBody, pageBody, ctx.baseUrl);
+  const tosCheck = checkTosUrl(spec, llmsTxtBody, pageBody, ctx.shared.pageUrl ?? ctx.baseUrl, ctx.shared.pageTermsUrl);
   const versioningCheck = checkVersioningSignal(spec, rate.headers);
-  const contactCheck = checkContactInfo(spec, securityTxtBody);
+  const contactCheck = checkContactInfo(spec, ctx.shared.securityTxtContact ?? null);
 
   const unreadContract = !hasSpec && !!(ctx.shared.openApiDiscoveryIncomplete || ctx.shared.openApiDetected);
   const unreadIndex = ctx.shared.rootLlmsResponse && unmeasured(ctx.shared.rootLlmsResponse);

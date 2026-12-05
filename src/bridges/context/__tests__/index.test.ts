@@ -75,6 +75,22 @@ describe("runContextBridge", () => {
     expect(result.scoreLabel).toBe("fail"); // score 0 < 30
   });
 
+  it("resolves a relative Terms link against the redirected homepage", async () => {
+    const result = await runContextBridge(makeCtx({ pageUrl: "https://example.com/en/", pageBody: '<a href="legal/terms">Terms</a>' }));
+    expect(result.checks.find(check => check.id === "context_tos_url")).toMatchObject({ status: "partial", data: { url: "https://example.com/en/legal/terms" } });
+  });
+
+  it("reads the homepage's Terms link from what Standards found in it", async () => {
+    const result = await runContextBridge(makeCtx({ pageBody: '<a href="/terms">Terms</a>', pageTermsUrl: "https://example.com/legal/terms" }));
+    expect(result.checks.find(check => check.id === "context_tos_url")).toMatchObject({ status: "partial", data: { source: "page", url: "https://example.com/legal/terms" } });
+  });
+
+  it("reports the security.txt contact that Standards read", async () => {
+    const securityTxtContact = { detail: "Contact info found in security.txt: mailto:sec@example.com", data: { email: "sec@example.com", url: null } };
+    const result = await runContextBridge(makeCtx({ securityTxtContact }));
+    expect(result.checks.find(check => check.id === "context_contact_info")).toMatchObject({ status: "partial", ...securityTxtContact });
+  });
+
   it("withholds negative conclusions when terms and contact sources could not be read", async () => {
     const result = await runContextBridge(makeCtx({ pageBody: undefined, securityTxtIncomplete: true }));
     for (const id of ["context_tos_url", "context_contact_info"]) expect(result.checks.find(check => check.id === id)?.status).toBe("error");

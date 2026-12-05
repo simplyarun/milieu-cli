@@ -1,10 +1,191 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { parseEvents } from "js-yaml";
 import { httpGet } from "../../../utils/http-client.js";
 import { checkOpenApi } from "../openapi.js";
 import { makeSuccess, make404, makeOpenApiJson, makeSwaggerJson, makeYamlBody } from "./openapi-fixtures.js";
 
 vi.mock("../../../utils/http-client.js", () => ({ httpGet: vi.fn() }));
+vi.mock("js-yaml", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("js-yaml")>();
+  return { ...actual, parseEvents: vi.fn(actual.parseEvents) };
+});
 const mockHttpGet = vi.mocked(httpGet);
+
+describe("OpenAPI spec claim before parsing", () => {
+  beforeEach(() => { mockHttpGet.mockReset(); vi.mocked(parseEvents).mockClear(); });
+
+  it("parses no spec-path body that names neither openapi nor swagger, and still reports a measured miss", async () => {
+    // A catch-all site answers every path with the same page; parsing it at every spec path can exhaust the heap.
+    const body = '{"a":"\u2019","x":[' + "{},".repeat(1000) + "{}]}";
+    mockHttpGet.mockImplementation(async (url: string) => makeSuccess({ url, headers: { "content-type": "application/json" }, body }));
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      const result = await checkOpenApi("https://example.com", undefined, [], false);
+      expect(result.check).toMatchObject({ status: "fail", data: { measured: true } });
+      expect(parse.mock.calls.filter(([text]) => text === body)).toEqual([]);
+      expect(parseEvents).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("parses no body past the container bound, at a JSON path or a YAML path", async () => {
+    // A catch-all site answers every spec path with one body. JSON.parse builds all of it before any bound can be checked.
+    const body = `{"openapi": "3.0.0", "paths": {}, "x": [${Array(250_000).fill("{}").join(",")}]}`;
+    mockHttpGet.mockImplementation(async (url: string) => makeSuccess({ url, headers: { "content-type": "application/json" }, body }));
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      const result = await checkOpenApi("https://example.com", undefined, [], false);
+      expect(result.check).toMatchObject({ status: "error", data: { measured: false } });
+      expect(parse.mock.calls.filter(([text]) => text === body)).toEqual([]);
+      expect(parseEvents).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it.each([
+    ["a claim at the head of the root", (list: string) => `{"openapi":"3.0.0","paths":{},"x":${list}}`, "error"],
+    ["a claim after the list", (list: string) => `{"x":${list},"paths":{},"openapi":"3.0.0"}`, "error"],
+    ["a claim in an escaped key beside a long string", (list: string) =>
+      `{"info":"${"i".repeat(100_000)}","\\u006fpenapi":"3.1.0","x":${list},"paths":{"/a":{}}}`, "error"],
+    ["a claim only inside a member", (list: string) => `{"x":${list},"y":{"openapi":"3.0.0","paths":{}}}`, "fail"],
+    ["the word only in a description", (list: string) => `{"description":"openapi","x":${list}}`, "fail"],
+    ["a version no spec has", (list: string) => `{"openapi":"latest","paths":{},"x":${list}}`, "fail"],
+    ["a claim in text that ends inside the list", (list: string) => `{"openapi":"3.0.0","paths":{},"x":${list.slice(0, -1)}`, "fail"],
+  ])("reads what a body past the container bound claims from its root alone: %s", async (_label, document, status) => {
+    const body = document(`[${"{},".repeat(250_000)}{}]`);
+    mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce(makeSuccess({ body }));
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      expect((await checkOpenApi("https://example.com", undefined, [], false)).check).toMatchObject({ status, data: { measured: status === "fail" } });
+      expect(parse.mock.calls.filter(([text]) => text === body)).toEqual([]);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it.each([
+    ["claims to be a spec", "openapi: 3.0.0\npaths: {}\nx:\n", "error"],
+    ["names a spec key without claiming to be one", "title: openapi notes\nx:\n", "fail"],
+  ])("does not parse YAML whose text shows more nodes than a spec may hold, and reports that it %s", async (_label, head, status) => {
+    // js-yaml holds about 128 bytes of parser events for each node and has no bound of its own.
+    const body = head + "- 1\n".repeat(530_000);
+    mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce(makeSuccess({ headers: { "content-type": "application/yaml" }, body }));
+    expect((await checkOpenApi("https://example.com", undefined, [], false)).check.status).toBe(status);
+    expect(parseEvents).not.toHaveBeenCalled();
+  });
+
+  it("builds no document from YAML that parses to more nodes than a spec may hold", async () => {
+    // A comma is counted once in the text and is one node, so the estimate lets through what the parser's count stops.
+    const body = (entries: number) => `openapi: 3.0.0\npaths: {}\nx: [${Array(entries).fill("1").join(",")}]`;
+    const read = async (entries: number) => {
+      mockHttpGet.mockReset();
+      mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce(makeSuccess({ headers: { "content-type": "application/yaml" }, body: body(entries) }));
+      return checkOpenApi("https://example.com", undefined, [], false);
+    };
+    expect(await read(393_000)).toMatchObject({ detected: true, check: { status: "pass" } });
+    expect(await read(400_000)).toMatchObject({ detected: false, specText: null, check: { status: "error", data: { measured: false } } });
+    expect(parseEvents).toHaveBeenCalledTimes(2);
+  });
+
+  it("takes no spec from a YAML stream of more than one document", async () => {
+    const body = "openapi: 3.0.0\npaths: {}\n---\nopenapi: 3.0.0\npaths: {}\n";
+    mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce(makeSuccess({ headers: { "content-type": "application/yaml" }, body }));
+    expect((await checkOpenApi("https://example.com", undefined, [], false)).check).toMatchObject({ status: "fail", data: { measured: true } });
+  });
+
+  it("still reads a spec at a later path after refusing another body as too large", async () => {
+    const large = `{"openapi": "3.0.0", "paths": {}, "x": [${Array(250_000).fill("{}").join(",")}]}`;
+    mockHttpGet.mockImplementation(async (url: string) => makeSuccess({ url, headers: { "content-type": "application/json" },
+      body: new URL(url).pathname === "/swagger.json" ? '{"swagger": "2.0", "paths": {"/users": {}}}' : large }));
+    expect((await checkOpenApi("https://example.com", undefined, [], false)).check).toMatchObject({
+      status: "pass", data: { specType: "swagger", endpointCount: 1 },
+    });
+  });
+
+  it("reads JSON at a YAML path to the depth it reads it at a JSON path", async () => {
+    // js-yaml stops flow nesting a level before the shared bound: read as YAML, this text would be too deep.
+    const body = `{\n"openapi": "3.0.0", "paths": {}, "x": ${"[".repeat(99)}${"]".repeat(99)}}`;
+    const statusWhen = async (served: (path: string) => string | undefined) => {
+      mockHttpGet.mockReset();
+      mockHttpGet.mockImplementation(async (url: string) => {
+        const type = served(new URL(url).pathname);
+        // The YAML path settles first.
+        if (type !== "application/yaml") await new Promise(resolve => setTimeout(resolve, 5));
+        return type ? makeSuccess({ url, headers: { "content-type": type }, body }) : make404();
+      });
+      return (await checkOpenApi("https://example.com", undefined, [], false)).check.status;
+    };
+    expect(await statusWhen(path => path === "/openapi.yaml" ? "application/yaml" : undefined)).toBe("pass");
+    expect(await statusWhen(path => path === "/openapi.yaml" ? "application/yaml" : "application/json")).toBe("pass");
+    expect(parseEvents).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["minified JSON", `{"openapi":"3.0.0","paths":{},"x":${"[".repeat(120)}${"]".repeat(120)}}`],
+    ["a flow mapping", `{ openapi: 3.0.0, paths: {}, x: ${"[".repeat(120)}${"]".repeat(120)} }`],
+    ["indented JSON", `  {\n  "swagger": "2.0",\n  "paths": {},\n  "x": ${"[".repeat(120)}${"]".repeat(120)}\n}`],
+  ])("leaves %s nested past the depth bound unmeasured at a YAML path, as at a JSON path", async (_, body) => {
+    const statusAt = async (specPath: string, type: string) => {
+      mockHttpGet.mockReset();
+      mockHttpGet.mockImplementation(async (url: string) =>
+        new URL(url).pathname === specPath ? makeSuccess({ url, headers: { "content-type": type }, body }) : make404());
+      return (await checkOpenApi("https://example.com", undefined, [], false)).check.status;
+    };
+    expect(await statusAt("/openapi.yaml", "application/yaml")).toBe("error");
+    if (body.trimStart().startsWith('{"') || body.includes('"swagger"')) expect(await statusAt("/openapi.json", "application/json")).toBe("error");
+  });
+
+  it("does not take a deeply nested document for a spec because a nested mapping opens with a spec key", async () => {
+    const body = `title: Notes\nitems:\n  - {openapi: 3.0.0}\nx: ${"[".repeat(120)}${"]".repeat(120)}\n`;
+    mockHttpGet.mockReset();
+    mockHttpGet.mockImplementation(async (url: string) =>
+      new URL(url).pathname === "/openapi.yaml" ? makeSuccess({ url, headers: { "content-type": "application/yaml" }, body }) : make404());
+    expect((await checkOpenApi("https://example.com", undefined, [], false)).check.status).toBe("fail");
+  });
+
+  it("does not walk the nesting of JSON that names a spec key but does not claim to be a spec", async () => {
+    const walked = async (body: string) => {
+      mockHttpGet.mockReset();
+      mockHttpGet.mockImplementation(async (url: string) => makeSuccess({ url, body }));
+      // Any walk into the nested object lists its keys.
+      let entered = 0;
+      const parseJson = JSON.parse;
+      const parse = vi.spyOn(JSON, "parse").mockImplementation((text: string) => {
+        const value = parseJson(text);
+        if (text === body) value.x = new Proxy(value.x, { ownKeys(target) { entered++; return Reflect.ownKeys(target); } });
+        return value;
+      });
+      try {
+        return { status: (await checkOpenApi("https://example.com", undefined, [], false)).check.status, entered: entered > 0 };
+      } finally {
+        parse.mockRestore();
+      }
+    };
+    expect(await walked('{"description": "openapi", "x": {"inner": {}}}')).toEqual({ status: "fail", entered: false });
+    expect(await walked('{"openapi": "3.0.0", "paths": {}, "x": {"inner": {}}}')).toEqual({ status: "pass", entered: true });
+  });
+
+  it.each([
+    ["JSON key written with unicode escapes", "application/json", '{"\\u006fpen\\u0061pi": "3.1.0", "paths": {}}'],
+    ["JSON key written with upper-case hex escapes", "application/json", '{"\\u006Fpen\\u0061pi": "3.0.0", "paths": {}}'],
+    ["JSON swagger key written with unicode escapes", "application/json", '{"\\u0073\\u0077\\u0061\\u0067\\u0067\\u0065\\u0072": "2.0", "paths": {}}'],
+    ["JSON with keys in another order and spacing", "application/json", '{\n  "paths" : { },\n  "info": {},\n  "openapi"\t:\n "3.0.3"\n}'],
+    ["YAML key with \\x, \\u and \\U escapes", "application/yaml", '"\\x6fpe\\u006eap\\U00000069": 3.1.0\npaths: {}'],
+    ["YAML key split by an escaped line break", "application/yaml", '? "open\\\n    api"\n: 3.1.0\npaths: {}'],
+    ["YAML key split by an escaped line break and blank lines", "application/yaml", '? "open\\\n\n  \t\r\n    api"\n: 3.1.0\npaths: {}'],
+    ["YAML key split by two escaped line breaks", "application/yaml", '? "open\\\n  \\\r\n    api"\n: 3.1.0\npaths: {}'],
+    ["YAML key with \\U escapes whose high bits the parser drops", "application/yaml", '"\\U8000006fpen\\UfFfF0061pi": 3.1.0\npaths: {}'],
+    ["single-quoted YAML key and value", "application/yaml", "'swagger': '2.0'\npaths: {}"],
+    ["YAML flow mapping", "application/yaml", "{openapi: 3.0.0, paths: {}}"],
+    ["explicit YAML key with a tag", "application/yaml", "? !!str openapi\n: 3.0.0\npaths: {}"],
+    ["YAML key behind a byte order mark, comments and a document marker", "application/yaml", "\uFEFF# spec\n---\nopenapi: &v 3.1.0 # version\nx-version: *v\npaths: {}"],
+  ])("still detects a spec whose key is spelled as a %s", async (_label, type, body) => {
+    mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce(makeSuccess({ headers: { "content-type": type }, body }));
+    expect((await checkOpenApi("https://example.com")).check.status).toBe("pass");
+  });
+});
 
 describe("OpenAPI document inspection", () => {
   beforeEach(() => { mockHttpGet.mockReset(); });
@@ -106,7 +287,7 @@ describe("OpenAPI document inspection", () => {
 
     const result = await checkOpenApi("https://example.com");
     expect(result.check.status).toBe("pass");
-    expect(result.parsedSpec).toMatchObject({ paths: { "/users": { get: { summary: "List users" } } } });
+    expect(JSON.parse(result.specText!)).toMatchObject({ paths: { "/users": { get: { summary: "List users" } } } });
     expect(result.check.detail).toContain("3.0.2");
     expect(result.check.data).toMatchObject({
       version: "3.0.2",
@@ -119,7 +300,7 @@ describe("OpenAPI document inspection", () => {
   it("reads unquoted Swagger 2.0 with wildcard media types in a large ordinary YAML document", async () => {
     const body = "swagger: 2.0\npaths: {}\nproduces: ['*/*']\nx-values: [" + Array(100_001).fill("1").join(",") + "]";
     mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce(makeSuccess({ headers: { "content-type": "application/yaml" }, body }));
-    expect(await checkOpenApi("https://example.com")).toMatchObject({ detected: true, parsedSpec: { swagger: "2.0" } });
+    expect(await checkOpenApi("https://example.com")).toMatchObject({ detected: true, specText: expect.stringContaining('{"swagger":"2.0",') });
   });
 
   it.each([["3.1.0garbage", "fail"], ["3.1.0-beta", "error"]])(
@@ -137,7 +318,61 @@ describe("OpenAPI document inspection", () => {
     }));
     const result = await checkOpenApi("https://example.com");
     expect(result.check.status).toBe("pass");
-    expect(result.parsedSpec).toMatchObject({ paths: { "/members": { get: { operationId: "list" } } } });
+    expect(JSON.parse(result.specText!)).toMatchObject({ paths: { "/members": { get: { operationId: "list" } } } });
+  });
+
+  it("carries a YAML spec as JSON text, keys that are whole numbers in the order written", async () => {
+    // Kept as an object, a key such as 200 would be an index: js-yaml's own mapping reserves an array for it.
+    const body = "openapi: 3.0.3\nx-ratio: .inf\npaths:\n  /a:\n    get:\n      responses:\n        default: {description: d}\n" +
+      "        200: {description: ok}\n        '404': {description: missing}\n";
+    mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce(makeSuccess({ headers: { "content-type": "application/yaml" }, body }));
+    const result = await checkOpenApi("https://example.com");
+    expect(result.check).toMatchObject({ status: "pass", data: { endpointCount: 1 } });
+    // JSON has no infinity, which is written as null.
+    expect(result.specText).toBe('{"openapi":"3.0.3","x-ratio":null,"paths":{"/a":{"get":{"responses":' +
+      '{"default":{"description":"d"},"200":{"description":"ok"},"404":{"description":"missing"}}}}}}');
+  });
+
+  it("leaves a YAML spec unmeasured when its JSON text passes the size a JSON spec can have", async () => {
+    // Text written once and named through an alias is written out at every use.
+    const body = (copies: number) => `openapi: 3.0.3\npaths: {}\nx-text: &text "${"t".repeat(100_000)}"\nx-copies: [${Array(copies).fill("*text").join(", ")}]`;
+    const read = async (copies: number) => {
+      mockHttpGet.mockReset();
+      mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce(makeSuccess({ headers: { "content-type": "application/yaml" }, body: body(copies) }));
+      return checkOpenApi("https://example.com");
+    };
+    expect(await read(40)).toMatchObject({ detected: true, check: { status: "pass" } });
+    expect(await read(60)).toMatchObject({ detected: false, specText: null, check: {
+      status: "error", detail: "OpenAPI spec candidate found but too large or too deeply nested to inspect", data: { measured: false } } });
+  });
+
+  it("counts the JSON text of a YAML spec as it counts a JSON body, keys that are whole numbers included", async () => {
+    // A list of maps written once and named through aliases is written out at every use. Each map is one container
+    // and, parsed, a list of 143 entries for its keys: just under ten containers by the JSON count.
+    const maps = "- {1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 142: 0}\n".repeat(2_000);
+    const read = async (uses: number) => {
+      const aliases = Array.from({ length: uses }, (_, i) => `x-use${i}: *maps\n`).join("");
+      // The comment brings the body to the size its aliases may expand to.
+      const body = `openapi: 3.0.3\npaths: {}\nx-maps: &maps\n${maps}${aliases}# ${"x".repeat(1_000_000)}\n`;
+      mockHttpGet.mockReset();
+      mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce(makeSuccess({ headers: { "content-type": "application/yaml" }, body }));
+      const { detected, specText, check } = await checkOpenApi("https://example.com");
+      // Megabytes of text have no place in a failure message.
+      return { detected, carried: specText !== null, status: check.status, detail: check.detail, measured: check.data?.measured };
+    };
+    // 24,000 maps are within 250,000 containers by that count, and 26,000 are past it.
+    expect(await read(11)).toMatchObject({ detected: true, carried: true, status: "pass" });
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      for (const uses of [12, 64]) {
+        expect(await read(uses)).toEqual({ detected: false, carried: false, status: "error", measured: false,
+          detail: "OpenAPI spec candidate found but too large or too deeply nested to inspect" });
+      }
+      // 130,000 such maps parsed are more than a bridge's heap, so the text is counted and not parsed.
+      expect(parse.mock.calls.map(([text]) => text.length).filter(length => length > 100_000)).toEqual([]);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it("leaves a spec unmeasured when a few aliases expand it beyond its size", async () => {
@@ -147,7 +382,7 @@ describe("OpenAPI document inspection", () => {
       headers: { "content-type": "application/yaml" }, body,
     }));
     const result = await checkOpenApi("https://example.com");
-    expect(result).toMatchObject({ detected: false, parsedSpec: null, check: {
+    expect(result).toMatchObject({ detected: false, specText: null, check: {
       status: "error", detail: "OpenAPI spec candidate found but too large or too deeply nested to inspect",
       data: { measured: false },
     } });
@@ -171,7 +406,7 @@ describe("OpenAPI document inspection", () => {
       headers: { "content-type": "application/yaml" }, body,
     }));
     const result = await checkOpenApi("https://example.com");
-    expect(result).toMatchObject({ detected: false, parsedSpec: null, check: { status: "error", data: { measured: false } } });
+    expect(result).toMatchObject({ detected: false, specText: null, check: { status: "error", data: { measured: false } } });
   });
 
   it.each([
@@ -198,6 +433,56 @@ describe("OpenAPI document inspection", () => {
       headers: { "content-type": "application/yaml" }, body,
     }));
     expect((await checkOpenApi("https://example.com")).check.status).toBe(status);
+  });
+
+  it.each([
+    [99, ""], [99, "1"], [100, ""], [100, "1"],
+  ])("judges JSON nested %i levels with leaf %j as deep as the same YAML", async (levels, leaf) => {
+    const deep = "[".repeat(levels) + leaf + "]".repeat(levels);
+    const statuses = [];
+    for (const [type, body] of [
+      ["application/yaml", `swagger: '2.0'\npaths: {}\nx-deep: ${deep}`],
+      ["application/json", `{"swagger": "2.0", "paths": {}, "x-deep": ${deep}}`],
+    ]) {
+      mockHttpGet.mockReset();
+      mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce(makeSuccess({ headers: { "content-type": type }, body }));
+      statuses.push((await checkOpenApi("https://example.com")).check.status);
+    }
+    expect(statuses[1]).toBe(statuses[0]);
+  });
+
+  it("leaves a JSON spec nested beyond the depth bound unmeasured without keeping it", async () => {
+    const body = `{"openapi": "3.0.0", "paths": {}, "x-deep": ${"[".repeat(300)}${"]".repeat(300)}}`;
+    mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce(makeSuccess({ body }));
+    expect(await checkOpenApi("https://example.com")).toMatchObject({ detected: false, specText: null, check: {
+      status: "error", detail: "OpenAPI spec candidate found but too large or too deeply nested to inspect",
+      data: { measured: false },
+    } });
+  });
+
+  it("reports no spec for deeply nested JSON that does not claim to be one", async () => {
+    const body = `{"openapi": "latest", "paths": {}, "x-deep": ${"[".repeat(300)}${"]".repeat(300)}}`;
+    mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce(makeSuccess({ body }));
+    expect((await checkOpenApi("https://example.com")).check).toMatchObject({ status: "fail", data: { measured: true } });
+  });
+
+  it.each([
+    ["JSON", "application/json", (items: string) => `{"openapi": "3.0.0", "paths": {}, "x": [${items}]}`],
+    ["YAML", "application/yaml", (items: string) => `openapi: 3.0.0\npaths: {}\nx: [${items}]`],
+  ])("inspects a %s spec of 250,000 containers and leaves a larger one unmeasured without keeping it", async (_format, type, document) => {
+    // The root, its paths and the list are three of them.
+    const body = (containers: number) => document(Array(containers - 3).fill("{}").join(","));
+    mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce(makeSuccess({ headers: { "content-type": type }, body: body(250_000) }));
+    expect((await checkOpenApi("https://example.com")).check.status).toBe("pass");
+    mockHttpGet.mockReset();
+    mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce(makeSuccess({ headers: { "content-type": type }, body: body(250_001) }));
+    const { check, detected, specText } = await checkOpenApi("https://example.com");
+    expect(check).toMatchObject({
+      status: "error", detail: "OpenAPI spec candidate found but too large or too deeply nested to inspect",
+      data: { measured: false },
+    });
+    // Compared as a flag: a kept document would print in full.
+    expect({ detected, kept: specText !== null }).toEqual({ detected: false, kept: false });
   });
 
   it("judges a cycle the same whether it comes before or after a large expansion", async () => {
@@ -261,7 +546,7 @@ describe("OpenAPI document inspection", () => {
     }));
     const result = await checkOpenApi("https://example.com");
     expect(result.detected).toBe(false);
-    expect(result.parsedSpec).toBeNull();
+    expect(result.specText).toBeNull();
   });
 
   it("rejects HTML response at /swagger (Content-Type text/html) -- returns fail", async () => {

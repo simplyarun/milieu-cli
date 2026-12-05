@@ -336,7 +336,8 @@ describe("httpGet", () => {
 
     it.each([
       ["ETIMEDOUT", "timeout"], ["UND_ERR_CONNECT_TIMEOUT", "timeout"], ["ECONNRESET", "network_error"],
-      ["UNABLE_TO_GET_ISSUER_CERT", "ssl_error"], ["UNRECOGNIZED", "unknown"],
+      ["UNABLE_TO_GET_ISSUER_CERT", "ssl_error"], ["UNRECOGNIZED", "unknown"], ["ECONNABORTED", "network_error"],
+      ["EHOSTDOWN", "network_error"], ["ENETDOWN", "network_error"], ["EADDRNOTAVAIL", "network_error"], ["EPROTO", "ssl_error"],
     ])("classifies the underlying socket error %s", async (code, kind) => {
       fetchSpy.mockRejectedValueOnce(new TypeError("fetch failed", { cause: { code } }));
       const result = await httpGet("https://example.com", { retry: false });
@@ -673,6 +674,51 @@ describe("httpGet", () => {
       }
     });
 
+    it("reports the status of a redirect it was told not to follow", async () => {
+      mockResolveRedirectUrl.mockReturnValueOnce({ ok: true, url: "https://example.com/" });
+      fetchSpy.mockResolvedValueOnce(mockResponse({ status: 302, statusText: "Found", headers: { location: "/" } }));
+      expect(await httpGet("https://example.com/.well-known/api-catalog", { maxRedirects: 0 })).toMatchObject({
+        ok: false, error: { kind: "http_error", statusCode: 302, message: "Too many redirects (max 0)" },
+      });
+    });
+
+    it("reports no status for a followed chain that passes the redirect limit", async () => {
+      mockResolveRedirectUrl.mockReturnValue({ ok: true, url: "https://example.com/loop" });
+      for (let hop = 0; hop < 5; hop++) fetchSpy.mockResolvedValueOnce(mockResponse({ status: 301, headers: { location: "/loop" } }));
+      fetchSpy.mockResolvedValueOnce(mockResponse({ status: 307, headers: { location: "/loop" } }));
+      // A status here would let callers grade the unread end of the chain as an answer.
+      expect(await httpGet("https://example.com")).toEqual({
+        ok: false, error: { kind: "http_error", message: "Too many redirects (max 5)", url: "https://example.com/loop" },
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(6);
+    });
+
+    it("reports no status for a redirect to a URL too long to request", async () => {
+      mockResolveRedirectUrl.mockReturnValueOnce({ ok: false, error: "Redirect URL too long", tooLong: true });
+      fetchSpy.mockResolvedValueOnce(mockResponse({ status: 301, headers: { location: "/long" } }));
+      // The target was never requested. A status here would let callers grade it as a missing resource.
+      expect(await httpGet("https://example.com/openapi.json")).toEqual({
+        ok: false, error: { kind: "http_error", message: "Redirect URL too long (max 8192)", url: "https://example.com/openapi.json" },
+      });
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("reports the status of a redirect to a URL too long to request when told not to follow any", async () => {
+      mockResolveRedirectUrl.mockReturnValueOnce({ ok: false, error: "Redirect URL too long", tooLong: true });
+      fetchSpy.mockResolvedValueOnce(mockResponse({ status: 301, headers: { location: "/long" } }));
+      expect(await httpGet("https://example.com/.well-known/api-catalog", { maxRedirects: 0 })).toMatchObject({
+        ok: false, error: { kind: "http_error", statusCode: 301, message: "Redirect URL too long (max 8192)" },
+      });
+    });
+
+    it("reports the status of a redirect whose target is not a URL", async () => {
+      mockResolveRedirectUrl.mockReturnValueOnce({ ok: false, error: "Invalid redirect URL" });
+      fetchSpy.mockResolvedValueOnce(mockResponse({ status: 301, headers: { location: "https://" } }));
+      expect(await httpGet("https://example.com/openapi.json")).toMatchObject({
+        ok: false, error: { kind: "http_error", statusCode: 301, message: "Invalid redirect: Invalid redirect URL" },
+      });
+    });
+
     it("returns ssrf_blocked when redirect target resolves to private IP", async () => {
       mockResolveRedirectUrl.mockReturnValueOnce({
         ok: true,
@@ -746,6 +792,18 @@ describe("httpGet", () => {
       }
       expect(fetchSpy).toHaveBeenCalledTimes(2);
     }, 10_000);
+
+    it.each(["ECONNABORTED", "EHOSTDOWN", "ENETDOWN", "EADDRNOTAVAIL"])("retries once after the network error %s", async code => {
+      vi.useFakeTimers();
+      fetchSpy
+        .mockRejectedValueOnce(new TypeError("fetch failed", { cause: { code } }))
+        .mockResolvedValueOnce(mockResponse({ status: 200, body: "Recovered" }));
+
+      const request = httpGet("https://example.com");
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await request).toMatchObject({ ok: true, body: "Recovered" });
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    });
 
     it("gives a binary retry a fresh hop signal while respecting the caller signal", async () => {
       vi.useFakeTimers();

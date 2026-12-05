@@ -4,26 +4,19 @@ import { collectOperations } from "./oas-types.js";
 import { operationParameters, requestSchemas, schemaForFields, type SchemaWorkBudget } from "./schema-sources.js";
 
 /**
- * Tokens that are equal exactly when JSON.stringify prints two values alike as
- * item `index` of an array. A string is its own token and any other value is
- * printed once, so a value shared by many operations is never copied for each.
+ * Keys a parameter's name or description for counting it once. A string is its
+ * own key. Only strings are graded, so other values need not be told apart
+ * exactly: a primitive is keyed as JSON prints it, and every object or array
+ * shares one key, because printing one can expand shared YAML aliases far past
+ * the size of the document.
  */
-function printTokens(index: number): (value: unknown) => unknown {
-  const tokens = new Map<unknown, unknown>();
+function valueTokens(): (value: unknown) => unknown {
   const printed = new Map<string, number>();
   return value => {
     if (typeof value === "string") return value;
-    let token = tokens.get(value);
-    if (token === undefined) {
-      const holder: unknown[] = [];
-      holder[index] = value;
-      const text = JSON.stringify(holder);
-      const item: unknown = (JSON.parse(text) as unknown[])[index];
-      // A value printed as a string, such as a Date, duplicates that string.
-      token = typeof item === "string" ? item : printed.get(text);
-      if (token === undefined) printed.set(text, token = printed.size);
-      tokens.set(value, token);
-    }
+    const text = typeof value === "object" && value !== null ? "object" : JSON.stringify(value) ?? "null";
+    let token = printed.get(text);
+    if (token === undefined) printed.set(text, token = printed.size);
     return token;
   };
 }
@@ -39,8 +32,8 @@ export function checkDescriptions(spec: ParsedOpenApiSpec | undefined, ops = col
   // what a path has counted is dropped after the last of them.
   const counted = new Map<string, Record<"path" | "query", Map<unknown, Set<unknown>>>>();
   const lastOperation = new Map(ops.map(([path], index): [string, number] => [path, index]));
-  const nameToken = printTokens(2);
-  const descriptionToken = printTokens(3);
+  const nameToken = valueTokens();
+  const descriptionToken = valueTokens();
   // Looking for text reads a blank description to its end, so one shared by
   // many operations is read once.
   const hasText = new Map<string, boolean>();

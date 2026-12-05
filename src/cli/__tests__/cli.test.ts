@@ -1,16 +1,20 @@
 import { spawnSync } from "node:child_process";
-import { resolve } from "node:path";
+import { realpathSync, rmSync, symlinkSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // --- Hoisted mocks (available in vi.mock factories) ---
-const { mockScan, mockFormatScanOutput } = vi.hoisted(() => ({
+const { mockScan, mockFormatScanOutput, mockOra } = vi.hoisted(() => ({
   mockScan: vi.fn(),
   mockFormatScanOutput: vi.fn(() => "formatted output"),
+  mockOra: vi.fn(() => { const spinner = { text: "", start: () => spinner, stop: () => spinner }; return spinner; }),
 }));
 
 vi.mock("../../core/scan.js", () => ({
   scan: mockScan,
 }));
+
+vi.mock("ora", () => ({ default: mockOra }));
 
 import { getVersion } from "../../core/version.js";
 
@@ -365,6 +369,37 @@ describe("CLI", () => {
     expect(process.exitCode).toBe(1);
     expect(JSON.parse(String(stdoutSpy.mock.calls[0][0])).overallScore).toBe(74);
   });
+
+  it.each([[[]], [["--json"]], [["--quiet"]]])("exits nonzero when Reachability was not evaluated %j", async flags => {
+    const report = structuredClone(mockScanResult);
+    Object.assign(report.bridges[0], { status: "not_evaluated", score: null, scoreLabel: null,
+      checks: [], message: "Host V8 settings\u009bexceed the analysis heap limit" });
+    report.overallScore = 0;
+    mockScan.mockResolvedValueOnce(report);
+    await createProgram().parseAsync(["node", "milieu", "scan", "example.com", ...flags]);
+    expect(process.exitCode).toBe(1);
+    const stderr = stderrSpy.mock.calls.map((c: unknown[]) => String(c[0])).join("");
+    expect(stderr).toBe(flags.length ? "" : "Reachability not evaluated: Host V8 settings exceed the analysis heap limit\n");
+    if (flags[0] === "--json") expect(JSON.parse(String(stdoutSpy.mock.calls[0][0])).bridges[0].status).toBe("not_evaluated");
+  });
+
+  // The 80-column row is a control: it shows the ora mock sees a real start.
+  it.each([["control", 80, 1], ["zero-width", 0, 0], ["unknown-width", undefined, 0]])("%s TTY with %j columns starts the spinner %i times", async (_, columns, starts) => {
+    const saved = (["isTTY", "columns"] as const).map(key => [key, Object.getOwnPropertyDescriptor(process.stderr, key)] as const);
+    Object.defineProperties(process.stderr, { isTTY: { value: true, configurable: true, writable: true }, columns: { value: columns, configurable: true, writable: true } });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await createProgram().parseAsync(["node", "milieu", "scan", "example.com"]);
+    } finally {
+      for (const [key, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(process.stderr, key, descriptor);
+        else delete (process.stderr as { isTTY?: boolean; columns?: number })[key];
+      }
+    }
+    expect(mockOra).toHaveBeenCalledTimes(starts);
+    expect(mockScan).toHaveBeenCalledWith("example.com", expect.objectContaining({ onProgress: starts ? expect.any(Function) : undefined }));
+    expect(log).toHaveBeenCalledWith("formatted output");
+  });
 });
 
 describe("scan request-limit flags", () => {
@@ -449,6 +484,32 @@ describe("built CLI usage errors", () => {
     expect(result.status).toBe(0);
     expect(result.stdout).not.toBe("");
     expect(result.stderr).toBe("");
+  });
+
+  // Derive from the real file so an installed .bin shim still yields index.js siblings.
+  it.each([["extensionless", (file: string) => file.replace(/\.js$/, "")], ["directory", dirname]])("runs from the %s entry path", (_, derive) => {
+    const file = realpathSync(cli);
+    expect(file).toMatch(/\.js$/);
+    const entry = derive(file);
+    const version = spawnSync(process.execPath, [entry, "--version"], { encoding: "utf8", timeout: 15_000 });
+    expect(version.status).toBe(0);
+    expect(version.stdout.trim()).toBe(getVersion());
+    const unknown = spawnSync(process.execPath, [entry, "scna", "--json"], { encoding: "utf8", timeout: 15_000 });
+    expect(unknown.status).toBe(1);
+    expect(JSON.parse(unknown.stdout).error.kind).toBe("usage_error");
+  });
+
+  it("runs from a sibling symlink under --preserve-symlinks-main", () => {
+    const file = realpathSync(cli);
+    const link = resolve(dirname(file), `preserved-link-${process.pid}.js`);
+    symlinkSync(file, link, "file");
+    try {
+      const version = spawnSync(process.execPath, ["--preserve-symlinks-main", link, "--version"], { encoding: "utf8", timeout: 15_000 });
+      expect(version.status).toBe(0);
+      expect(version.stdout.trim()).toBe(getVersion());
+    } finally {
+      rmSync(link, { force: true });
+    }
   });
 
   it("writes usage to stderr for a bare invocation", () => {

@@ -5,13 +5,14 @@ import { checkOpenApi, withRegistry } from "./openapi.js";
 import { checkLlmsTxt, checkLlmsFullTxt } from "./llms-txt.js";
 import { checkMcpEndpoint, MCP_PATH } from "./mcp.js";
 import { HTML_LIMIT_DETAIL, htmlElements } from "../../utils/html.js";
-import { checkJsonLd, extractJsonLdBlocks } from "./json-ld.js";
-import { checkSchemaOrg } from "./schema-org.js";
+import { checkJsonLd, extractJsonLdBlocks, jsonLdScripts } from "./json-ld.js";
+import { checkSchemaOrg, itemtypes } from "./schema-org.js";
 import { checkSecurityTxt } from "./well-known.js";
 import { checkGraphql } from "./graphql.js";
 import { checkSitemap } from "./sitemap.js";
 import { checkMarkdownNegotiation } from "./markdown-negotiation.js";
 import { checkA2aAgentCard } from "./a2a-agent-card.js";
+import { extractTosUrlFromHtml, securityTxtContact } from "../context/tos-contact.js";
 import { httpGet } from "../../utils/http-client.js";
 
 /**
@@ -36,46 +37,69 @@ const CHECK_WEIGHTS: Record<string, number> = {
   standards_a2a_agent_card: 1,
 };
 
+/** What the homepage checks read from the page's tree. An element keeps the whole tree in memory, so none leaves here. */
+function readHomepage(pageBody: string, pageUrl: string) {
+  const elements = [...htmlElements(pageBody)];
+  return { scripts: jsonLdScripts(elements), itemtypes: itemtypes(elements), termsUrl: extractTosUrlFromHtml(elements, pageUrl) };
+}
+
+/**
+ * The checks on the homepage's markup, and its Terms link. The page's tree can take half the bridge's heap and so
+ * can one JSON-LD block once it is parsed: the tree is let go before a block is parsed, and the blocks' text here.
+ */
+function checkHomepage(pageBody: string, pageUrl: string) {
+  const { scripts, itemtypes, termsUrl } = readHomepage(pageBody, pageUrl);
+  const jsonLdCheck = checkJsonLd(extractJsonLdBlocks(scripts));
+  return { jsonLdCheck, schemaOrgCheck: checkSchemaOrg(itemtypes, jsonLdCheck), termsUrl };
+}
+
 export async function runStandardsBridge(ctx: ScanContext): Promise<BridgeResult<2>> {
   const start = performance.now();
   const pageBody = ctx.shared.pageBody ?? "";
   const robotsSitemaps = ctx.shared.robotsSitemaps ?? [];
 
   const { baseUrl, options: { timeout, registryLookup } } = ctx;
-  const sitemap = checkSitemap(baseUrl, robotsSitemaps, timeout);
+  const sitemap = checkSitemap(baseUrl, robotsSitemaps, timeout, ctx.shared.robotsSitemapsCut);
   const llms = checkLlmsTxt(baseUrl, timeout);
-  const declaration = httpGet(new URL(MCP_PATH, baseUrl).href, { timeout, headers: { Accept: "application/json" } });
-  const [sitemapResult, markdownResult, llmsTxtResult, llmsFullTxtCheck, securityTxtResult, a2aAgentCardCheck,
-    localOpenApi, graphqlResult, mcpResult] = await Promise.all([
+  // The declaration is requested here, among the first probes, and named only as the check that reads it: a
+  // response this function names is held, body and all, for as long as the bridge runs.
+  const mcp = Promise.all([llms, httpGet(new URL(MCP_PATH, baseUrl).href, { timeout, headers: { Accept: "application/json" } })])
+    .then(([index, response]) => checkMcpEndpoint(baseUrl, timeout, pageBody, index.body ?? undefined, response));
+  const probes = Promise.all([
     sitemap, checkMarkdownNegotiation(baseUrl, timeout), llms, checkLlmsFullTxt(baseUrl, timeout),
-    checkSecurityTxt(baseUrl, timeout), checkA2aAgentCard(baseUrl, timeout),
+    // Context reports one Contact line of security.txt. It is read as the file arrives, and the file let go.
+    checkSecurityTxt(baseUrl, timeout).then(({ check, body }) => ({ check, contact: body ? securityTxtContact(body) : null })),
+    checkA2aAgentCard(baseUrl, timeout),
     sitemap.then(result => checkOpenApi(baseUrl, timeout, result.apiRelevantUrls, false, ctx.shared.pageResponse)),
-    checkGraphql(baseUrl, timeout), Promise.all([llms, declaration]).then(([index, response]) =>
-      checkMcpEndpoint(baseUrl, timeout, pageBody, index.body ?? undefined, response)),
+    checkGraphql(baseUrl, timeout), mcp,
   ]);
+
+  // The homepage is read while the answers are on their way, when the bridge holds the least.
+  const { jsonLdCheck, schemaOrgCheck, termsUrl } = checkHomepage(pageBody, ctx.shared.pageUrl ?? baseUrl);
+
+  const [sitemapResult, markdownResult, llmsTxtResult, llmsFullTxtCheck, securityTxtResult, a2aAgentCardCheck,
+    localOpenApi, graphqlResult, mcpResult] = await probes;
 
   const openApiResult = !localOpenApi.detected && registryLookup !== false
     ? await withRegistry(localOpenApi, baseUrl, timeout) : localOpenApi;
-
-  // Synchronous HTML-based checks
-  const elements = [...htmlElements(pageBody)];
-  const jsonLdCheck = checkJsonLd(extractJsonLdBlocks(elements));
-  const schemaOrgCheck = checkSchemaOrg(elements, jsonLdCheck);
 
   // Store results for downstream bridges
   ctx.shared.openApiCheck = openApiResult.check;
   ctx.shared.graphqlCheck = graphqlResult.check;
   ctx.shared.openApiDocumentUrls = openApiResult.verifiedDocumentUrls ?? [];
   ctx.shared.openApiDetected = openApiResult.detected;
-  ctx.shared.openApiSpec = openApiResult.parsedSpec ?? null;
+  ctx.shared.openApiSpecText = openApiResult.specText;
   ctx.shared.openApiDiscoveryIncomplete = openApiResult.check.status === "error";
   ctx.shared.openApiHasWebhooks = openApiResult.hasWebhooks;
   ctx.shared.openApiHasCallbacks = openApiResult.hasCallbacks;
   ctx.shared.graphqlDetected = graphqlResult.detected;
   ctx.shared.llmsTxtBody = llmsTxtResult.body;
   ctx.shared.rootLlmsResponse = llmsTxtResult.response;
-  ctx.shared.securityTxtBody = securityTxtResult.body;
+  ctx.shared.securityTxtContact = securityTxtResult.contact;
   ctx.shared.securityTxtIncomplete = securityTxtResult.check.status === "error";
+  // Read here, where the page is parsed already. Context holds the parsed spec, and with a parsed page beside it
+  // the two could take more than its heap.
+  ctx.shared.pageTermsUrl = termsUrl;
 
   const homepageCheck = (check: Check): Check => incompleteHomepage(ctx.shared)
     ? { id: check.id, label: check.label, status: "error",

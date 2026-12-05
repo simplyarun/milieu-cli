@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import type { ContentSource } from "../../../core/types.js";
 import { checkSdkReferences } from "../sdk-references.js";
+import { htmlLinks, readDocument } from "../published-routes.js";
 
 /** Helper to wrap a single content string into a ContentSource array */
 function sources(content: string, source = "homepage"): ContentSource[] {
@@ -199,6 +200,35 @@ describe("checkSdkReferences", () => {
     expect(JSON.stringify(result)).not.toContain("SECRET");
     expect(checkSdkReferences(sources("npm install command-only")).data?.packageLinks).toEqual([]);
   });
+});
+
+it("stores a bounded sample of package links and marks a cut inventory incomplete", () => {
+  const url = "https://example.com/";
+  const body = Array.from({ length: 150 }, (_, i) => `<a href="https://www.npmjs.com/package/p${String(i).padStart(3, "0")}">p</a>`).join("") +
+    `<a href="https://www.npmjs.com/package/${"z".repeat(3000)}">long</a>`;
+  const homepage = { ok: true as const, url, status: 200, headers: { "content-type": "text/html" }, body, redirects: [], durationMs: 1 };
+  const result = checkSdkReferences(sources(body), { homepage, docs: { homeLinks: htmlLinks(body, url), docs: [] } });
+  expect(result).toMatchObject({ status: "pass", data: { packageLinksTotal: 151, packageLinksTruncated: true,
+    packageLinksComplete: false, packageLinkPages: [url] } });
+  expect(result.data?.packageLinks).toEqual(Array.from({ length: 100 }, (_, i) => `https://www.npmjs.com/package/p${String(i).padStart(3, "0")}`));
+  const one = '<a href="https://www.npmjs.com/package/one">one</a>';
+  const ordinary = checkSdkReferences(sources(one), { homepage: { ...homepage, body: one }, docs: { homeLinks: htmlLinks(one, url), docs: [] } });
+  expect(ordinary.data).toMatchObject({ packageLinks: ["https://www.npmjs.com/package/one"], packageLinksTotal: 1, packageLinksComplete: true });
+  expect(ordinary.data).not.toHaveProperty("packageLinksTruncated");
+});
+
+it("marks the package links incomplete when a page's link inventory left links out", () => {
+  const url = "https://example.com/";
+  const body = `<base href="https://example.com/${"b".repeat(8000)}/">` + Array.from({ length: 300 }, (_, i) => `<a href="p${i}">p</a>`).join("");
+  const homepage = { ok: true as const, url, status: 200, headers: { "content-type": "text/html" }, body, redirects: [], durationMs: 1 };
+  const homeDocument = readDocument(body, url);
+  expect(homeDocument.linksCut).toBe(true);
+  // A registry link could be among the links left out.
+  expect(checkSdkReferences(sources(body), { homepage, docs: { homeLinks: homeDocument.links, homeDocument, docs: [] } }))
+    .toMatchObject({ status: "fail", data: { packageLinksComplete: false } });
+  const docs = { requestedUrl: url + "docs", response: { ...homepage, url: url + "docs", body: "<h1>API documentation</h1><p>Install the SDK.</p>" + body } };
+  expect(checkSdkReferences([], { homepage: { ...homepage, body: "" }, docs: { homeLinks: [], docs: [docs] } }).data)
+    .toMatchObject({ packageLinkPages: [url, url + "docs"], packageLinksComplete: false });
 });
 
 it.each(["Go get started", "https://other.test/npmjs.com/package/test", '<script src="https://unpkg.com/ui"></script>'])(

@@ -5,8 +5,17 @@ import { parseReference } from "../../utils/url.js";
 export interface RobotsTxtResult {
   ruleCount: number;
   groups: RobotsGroup[];
+  /** The Sitemap URLs from the start of the file, duplicates included, that fit SITEMAPS_LENGTH_BUDGET together. */
   sitemaps: string[];
+  /** Every accepted Sitemap declaration, including those left out of sitemaps. */
+  sitemapsTotal: number;
+  /** Set when a declaration left out names a URL that sitemaps does not hold. Repeats of a kept URL lose nothing. */
+  sitemapsCut?: true;
 }
+
+// Relative Sitemap lines resolved against a long robots.txt URL each become that long, so the
+// retained list is bounded by total length rather than count to keep worker memory in check.
+const SITEMAPS_LENGTH_BUDGET = 1_048_576;
 
 export interface RobotsGroup {
   userAgents: string[];
@@ -26,6 +35,11 @@ export interface RobotsRule {
 export function parseRobotsTxt(content: string, documentUrl?: string): RobotsTxtResult {
   const groups: RobotsGroup[] = [];
   const sitemaps: string[] = [];
+  let sitemapsTotal = 0;
+  let sitemapsLength = 0;
+  let sitemapsFull = false;
+  let sitemapsCut = false;
+  let kept: Set<string> | undefined;
 
   // A UTF-8 BOM decoded under a declared Latin-1/windows-1252 charset arrives as "\u00EF\u00BB\u00BF".
   const text = content.replace(/^(?:\uFEFF|\u00EF\u00BB\u00BF)/, "");
@@ -83,6 +97,14 @@ export function parseRobotsTxt(content: string, documentUrl?: string): RobotsTxt
         if (!value || /[\s\\<>]/.test(value)) break;
         const url = parseReference(value, documentUrl);
         if (url && ["http:", "https:"].includes(url.protocol) && !url.username && !url.password) {
+          sitemapsTotal++;
+          // Past the first URL that does not fit, a shorter one would follow a gap the sitemap check cannot see.
+          sitemapsFull ||= sitemapsLength + url.href.length > SITEMAPS_LENGTH_BUDGET;
+          if (sitemapsFull) {
+            sitemapsCut ||= !(kept ??= new Set(sitemaps)).has(url.href);
+            break;
+          }
+          sitemapsLength += url.href.length;
           sitemaps.push(url.href);
         }
         break;
@@ -106,6 +128,8 @@ export function parseRobotsTxt(content: string, documentUrl?: string): RobotsTxt
     ruleCount,
     groups,
     sitemaps,
+    sitemapsTotal,
+    ...(sitemapsCut && { sitemapsCut: true as const }),
   };
 }
 

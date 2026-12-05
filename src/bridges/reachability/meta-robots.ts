@@ -47,9 +47,26 @@ function evaluate(groups: Directives) {
       restrictions.push(agent === "*" ? value : agent + ": " + value);
     }
   }
-  const scoped = [...groups].filter(([agent]) => agent !== "*").map(([agent, values]) => [agent, [...values]]);
-  return { status, restrictions, data: { directives: [...(global ?? [])],
-    ...(scoped.length && { scopedDirectives: Object.fromEntries(scoped) }) } };
+  // Status uses every token; the report keeps the first 32 of each scope, leaving out over-long tokens.
+  const sample = (values: Set<string>) => {
+    const kept: string[] = [];
+    for (const value of values) {
+      if (kept.length === 32) break;
+      if (value.length <= 256) kept.push(value);
+    }
+    return kept;
+  };
+  const directives = sample(global ?? new Set());
+  const scoped = [...groups].filter(([agent]) => agent !== "*").map(([agent, values]) => ({ agent, total: values.size, kept: sample(values) }));
+  return { status, restrictions, data: {
+    directives, directivesTotal: global?.size ?? 0,
+    ...(directives.length < (global?.size ?? 0) && { directivesTruncated: true }),
+    ...(scoped.length && {
+      scopedDirectives: Object.fromEntries(scoped.map(scope => [scope.agent, scope.kept])),
+      scopedDirectivesTotal: Object.fromEntries(scoped.map(scope => [scope.agent, scope.total])),
+      ...(scoped.some(scope => scope.kept.length < scope.total) && { scopedDirectivesTruncated: true }),
+    }),
+  } };
 }
 
 export function checkMetaRobots(html: string): Check {

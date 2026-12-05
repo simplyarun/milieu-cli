@@ -1,4 +1,4 @@
-import { parseReference } from "../../utils/url.js";
+import { parseReference, sameSiteOrigin } from "../../utils/url.js";
 import { gunzipSync } from "node:zlib";
 import { unmeasured } from "./probe-evidence.js";
 import type { Check, HttpErrorKind } from "../../core/types.js";
@@ -39,6 +39,10 @@ const MAX_URLS_PER_SITEMAP = 1000;
 /** Max child sitemaps to follow from a sitemap index */
 const MAX_CHILD_SITEMAPS = 3;
 const MAX_ROBOTS_SITEMAPS = 3;
+
+/** API-relevant URLs stored in check.data; discovery still receives every one. */
+const MAX_REPORTED_API_URLS = 20;
+const MAX_REPORTED_URL_LENGTH = 2048;
 
 /** Patterns that identify API-relevant URLs in sitemaps */
 const API_URL_PATTERNS = [
@@ -120,19 +124,21 @@ function filterApiRelevantUrls(urls: string[]): string[] {
 }
 
 async function fetchSitemapBody(url: string, timeout?: number): Promise<
-  { ok: true; body: string } | { ok: false; kind?: HttpErrorKind; incomplete?: boolean }
+  { ok: true; body: string; url: string } | { ok: false; kind?: HttpErrorKind; incomplete?: boolean }
 > {
   const response = await httpGetBytes(url, { timeout, maxBodyBytes: MAX_BODY_BYTES,
     headers: { Accept: "application/xml, text/xml, application/gzip, */*", "Accept-Encoding": "identity" } });
   if (!response.ok) return { ok: false, kind: response.error.kind, incomplete: unmeasured(response) };
+  // Only a redirect moves a body off the URL that was requested.
+  const finalUrl = response.redirects.length ? response.url : url;
   if (response.status === 206 || response.bodyIncomplete || response.headers["content-range"] !== undefined) {
     return { ok: false, incomplete: true };
   }
   try {
     if (response.body[0] === 0x1f && response.body[1] === 0x8b) {
-      return { ok: true, body: gunzipSync(response.body, { maxOutputLength: MAX_DECOMPRESSED_BYTES }).toString("utf8") };
+      return { ok: true, url: finalUrl, body: gunzipSync(response.body, { maxOutputLength: MAX_DECOMPRESSED_BYTES }).toString("utf8") };
     }
-    return { ok: true, body: new TextDecoder().decode(response.body) };
+    return { ok: true, url: finalUrl, body: new TextDecoder().decode(response.body) };
   } catch {
     return { ok: false, incomplete: true };
   }
@@ -146,7 +152,7 @@ async function fetchSitemapBody(url: string, timeout?: number): Promise<
  *
  * Detection strategy:
  * 1. Probe /sitemap.xml and /sitemap_index.xml
- * 2. Probe any sitemap URLs found in robots.txt (passed via robotsSitemapUrls)
+ * 2. Probe any sitemap URLs found in robots.txt (passed via robotsSitemapUrls; robotsSitemapsCut says the list may not be all of them)
  * 3. If a sitemap index is found, follow up to 3 child sitemaps
  * 4. Extract all URLs and filter API-relevant ones
  *
@@ -156,6 +162,7 @@ export async function checkSitemap(
   baseUrl: string,
   robotsSitemapUrls: string[],
   timeout?: number,
+  robotsSitemapsCut = false,
 ): Promise<SitemapResult> {
   const id = "sitemap";
   const label = "XML Sitemap";
@@ -165,12 +172,12 @@ export async function checkSitemap(
   for (const path of SITEMAP_PATHS) {
     probeUrls.add(new URL(path, baseUrl).href);
   }
-  const origin = new URL(baseUrl).origin;
+  const base = new URL(baseUrl);
   let ignoredOrigins = 0;
   for (const raw of robotsSitemapUrls) {
     const url = parseReference(raw, baseUrl);
     if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password) continue;
-    if (url.origin !== origin) { ignoredOrigins++; continue; }
+    if (!sameSiteOrigin(url, base)) { ignoredOrigins++; continue; }
     if (probeUrls.size < SITEMAP_PATHS.length + MAX_ROBOTS_SITEMAPS) probeUrls.add(url.href);
   }
 
@@ -183,9 +190,12 @@ export async function checkSitemap(
   const urls = new Set<string>();
   const sitemapPaths: string[] = [];
   const children = new Set<string>();
+  // A standard probe that redirects to its www twin can land on a robots.txt directive fetched in parallel.
+  const read = new Set<string>();
   let truncatedUrls = false;
   let oversized = false;
-  let incomplete = false;
+  // A declaration lost to the cut could have been probed while the list it came from left a probe unused.
+  let incomplete = robotsSitemapsCut && probeUrls.size < SITEMAP_PATHS.length + MAX_ROBOTS_SITEMAPS;
   let childFailed = 0;
   let childIndexes = 0;
   let hasIndex = false;
@@ -195,7 +205,7 @@ export async function checkSitemap(
     for (const raw of locations(body, prefix)) {
       const url = parseReference(raw);
       if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password) continue;
-      if (url.origin !== origin) { ignoredOrigins++; continue; }
+      if (!sameSiteOrigin(url, base)) { ignoredOrigins++; continue; }
       if (index) children.add(url.href);
       else {
         if (++count > MAX_URLS_PER_SITEMAP) { truncatedUrls = true; break; }
@@ -211,7 +221,8 @@ export async function checkSitemap(
       continue;
     }
     const sitemap = sitemapRoot(response.body);
-    if (!sitemap) continue;
+    if (!sitemap || read.has(response.url)) continue;
+    read.add(response.url);
     sitemapPaths.push(new URL(probeUrlArray[i]).pathname);
     hasIndex ||= sitemap.root === "sitemapindex";
     readUrls(response.body, sitemap.prefix, sitemap.root === "sitemapindex");
@@ -230,7 +241,10 @@ export async function checkSitemap(
   const allUrls = [...urls];
   const apiRelevantUrls = filterApiRelevantUrls(allUrls);
   const truncated = truncatedUrls || children.size > selected.length || childIndexes > 0 || childFailed > 0;
-  const data = { totalUrls: allUrls.length, apiRelevantUrls, sitemapPaths, childSitemapsTotal: children.size,
+  // A clipped URL names a different resource, so one longer than the sample bound is counted but not sampled.
+  const reportedApiUrls = apiRelevantUrls.filter(url => url.length <= MAX_REPORTED_URL_LENGTH).slice(0, MAX_REPORTED_API_URLS);
+  const data = { totalUrls: allUrls.length, apiRelevantUrls: reportedApiUrls, apiRelevantUrlsTotal: apiRelevantUrls.length,
+    ...(reportedApiUrls.length < apiRelevantUrls.length ? { apiRelevantUrlsTruncated: true } : {}), sitemapPaths, childSitemapsTotal: children.size,
     childSitemapsFetched: selected.length, childSitemapsFailed: childFailed, nestedIndexesSkipped: childIndexes,
     ignoredCrossOrigin: ignoredOrigins, truncated, oversized };
   let check: Check;

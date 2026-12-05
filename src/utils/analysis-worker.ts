@@ -2,6 +2,8 @@ import { Worker, type Transferable } from "node:worker_threads";
 
 export class AnalysisLimitError extends Error {}
 
+export const ANALYSIS_TIME_LIMIT_MS = 60_000;
+
 interface AnalysisOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -10,7 +12,7 @@ interface AnalysisOptions {
 
 /** Run one analysis in its own V8 heap. The parent owns its clock and cancellation. */
 export async function runAnalysisWorker<Output>(entry: URL, input: unknown, options: AnalysisOptions = {}): Promise<Output> {
-  const { signal, timeoutMs = 60_000 } = options;
+  const { signal, timeoutMs = ANALYSIS_TIME_LIMIT_MS } = options;
   signal?.throwIfAborted();
 
   // Installed packages contain JS. Source commands (tsx and Vitest) resolve .js imports to .ts.

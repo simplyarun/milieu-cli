@@ -9,7 +9,7 @@ describe("checkMetaRobots", () => {
     expect(result.label).toBe("Meta Robots Tags");
     expect(result.status).toBe("pass");
     expect(result.detail).toBe("No restrictive meta robots tags found");
-    expect(result.data).toEqual({ directives: [] });
+    expect(result.data).toEqual({ directives: [], directivesTotal: 0 });
   });
 
   it("returns fail when noindex is present", () => {
@@ -183,4 +183,47 @@ it.each(["noai", "noimageai", "nosnippet"])("recognizes the %s directive in both
 
 it("keeps directives for unrecognized dotted agents out of the global policy", () => {
   expect(checkXRobotsTag({ "x-robots-tag": "custom.bot: noindex" }).status).toBe("pass");
+});
+
+it("grades every meta robots token but stores a bounded sample", () => {
+  const tokens = Array.from({ length: 100_000 }, (_, i) => "t" + i).join(" ");
+  const long = "x".repeat(300);
+  const check = checkMetaRobots(`<meta name=robots content="index ${long} ${tokens} noindex"><meta name=gptbot content="${tokens} nofollow">`);
+  expect(check.status).toBe("fail");
+  expect(check.detail).toBe("Restrictive meta robots directives found: noindex, gptbot: nofollow");
+  expect(check.data).toMatchObject({
+    directives: ["index", ...Array.from({ length: 31 }, (_, i) => "t" + i)], directivesTotal: 100_003,
+    scopedDirectives: { gptbot: Array.from({ length: 32 }, (_, i) => "t" + i) }, scopedDirectivesTotal: { gptbot: 100_001 },
+    directivesTruncated: true, scopedDirectivesTruncated: true,
+  });
+  expect(JSON.stringify(check).length).toBeLessThan(16 * 1024);
+});
+
+it("counts stored directives without a truncation flag when nothing was cut", () => {
+  const check = checkMetaRobots('<meta name=robots content="index, follow"><meta name=googlebot content=nosnippet>');
+  expect(check.data).toEqual({ directives: ["index", "follow"], directivesTotal: 2,
+    scopedDirectives: { googlebot: ["nosnippet"] }, scopedDirectivesTotal: { googlebot: 1 } });
+  expect(checkXRobotsTag({ "x-robots-tag": "noarchive" }).data).toEqual({ directives: ["noarchive"], directivesTotal: 1, raw: "noarchive" });
+});
+
+it("stores a 256-character token and flags a 257-character one it leaves out", () => {
+  const kept = "a".repeat(256), dropped = "b".repeat(257);
+  const check = checkMetaRobots(`<meta name=robots content="${kept} ${dropped}">`);
+  expect(check.data).toEqual({ directives: [kept], directivesTotal: 2, directivesTruncated: true });
+});
+
+it("bounds and flags each scoped directive list on its own", () => {
+  const kept = "a".repeat(256), dropped = "b".repeat(257);
+  const check = checkMetaRobots(`<meta name=bingbot content="nosnippet"><meta name=googlebot content="${kept} ${dropped}">`);
+  expect(check.data).toEqual({ directives: [], directivesTotal: 0,
+    scopedDirectives: { googlebot: [kept], bingbot: ["nosnippet"] }, scopedDirectivesTotal: { googlebot: 2, bingbot: 1 },
+    scopedDirectivesTruncated: true });
+});
+
+it.each([32, 33])("stores at most 32 of %i tokens in each scope", count => {
+  const tokens = Array.from({ length: count }, (_, i) => "t" + i);
+  const check = checkMetaRobots(`<meta name=robots content="${tokens.join(" ")}"><meta name=gptbot content="${tokens.join(", ")}">`);
+  expect(check.data).toEqual({ directives: tokens.slice(0, 32), directivesTotal: count,
+    scopedDirectives: { gptbot: tokens.slice(0, 32) }, scopedDirectivesTotal: { gptbot: count },
+    ...(count > 32 && { directivesTruncated: true, scopedDirectivesTruncated: true }) });
 });

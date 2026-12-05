@@ -50,6 +50,8 @@ export function discoveryGuidance(check: Check): string[] {
       lines.push(safeOrigin ? "Inspect the published external docs origin with milieu scan " + (origin.includes("[") ? '"' + origin + '"' : origin)
         : "Published external docs origin: " + origin);
     }
+    const omitted = typeof data.externalOriginsTotal === "number" ? data.externalOriginsTotal - data.externalOrigins.length : 0;
+    if (omitted > 0) lines.push(omitted + " more published external docs " + (omitted === 1 ? "origin" : "origins") + " not listed.");
   }
   return lines.map(terminalText);
 }

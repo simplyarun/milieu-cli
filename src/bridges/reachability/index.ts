@@ -67,6 +67,8 @@ export async function runReachabilityBridge(
 
   // Store sitemap URLs for Bridge 2 consumption
   ctx.shared.robotsSitemaps = robotsResult.parsed?.sitemaps ?? [];
+  // An unmeasured robots.txt was cut or never read, so it may declare a sitemap this list lacks.
+  if (robotsResult.parsed?.sitemapsCut || robotsResult.check.status === "error") ctx.shared.robotsSitemapsCut = true;
 
   // 5. Crawler policies (uses parsed robots.txt data)
   const crawlerChecks = evaluateCrawlerPolicies(

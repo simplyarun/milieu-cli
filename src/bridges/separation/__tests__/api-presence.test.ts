@@ -93,3 +93,25 @@ it("keeps a real API link in a large rendered article", () => {
   const report = checkApiPresence(false, sources(sections.join("") + '<a href="/api/v2">API</a>'), {});
   expect(report.data?.apiLinks).toEqual(["/api/v2"]);
 });
+
+it("stores a bounded sample of API links with the total and passes on any of them", () => {
+  const long = "/api/" + "a".repeat(3000);
+  const html = Array.from({ length: 150 }, (_, i) => `<a href="/api/op${i}">Op</a>`).join("") + `<a href="${long}">Long</a>`;
+  const report = checkApiPresence(false, sources(html), {});
+  expect(report.data).toMatchObject({ apiLinksTotal: 151, apiLinksTruncated: true });
+  expect(report.data?.apiLinks).toEqual(Array.from({ length: 100 }, (_, i) => `/api/op${i}`));
+  const only = checkApiPresence(false, sources(`<a href="${long}">Long</a>`), {});
+  expect(only).toMatchObject({ status: "pass", data: { signals: ["API links found"], apiLinks: [], apiLinksTotal: 1, apiLinksTruncated: true } });
+  const ordinary = checkApiPresence(false, sources('<a href="/api/v1">API</a>'), {});
+  expect(ordinary.data).toMatchObject({ apiLinks: ["/api/v1"], apiLinksTotal: 1 });
+  expect(ordinary.data).not.toHaveProperty("apiLinksTruncated");
+});
+
+it("stops reading links once those it holds reach the size of a homepage's inventory", () => {
+  // A relative Markdown link under a long page URL records that URL's length: 20,000 of them once held 160 MB.
+  const url = "https://example.com/api/" + "b".repeat(8000) + "/llms.txt";
+  const content = "# Docs\n\n" + Array.from({ length: 5000 }, (_, i) => `- [Page ${i}](p${String(i).padStart(4, "0")})`).join("\n");
+  const report = checkApiPresence(false, [{ content, source: "llms.txt", markdown: true, url }], {}, false, "https://example.com");
+  // Each path is 8,011 characters and is counted with 64 bytes of its own; 16 MiB holds 2,077.
+  expect(report).toMatchObject({ status: "pass", data: { signals: ["API links found"], apiLinks: [], apiLinksTotal: 2077, apiLinksTruncated: true } });
+});

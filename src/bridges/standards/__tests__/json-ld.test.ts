@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { checkJsonLd } from "../json-ld.js";
 
 describe("checkJsonLd", () => {
@@ -229,6 +229,22 @@ describe("checkJsonLd", () => {
     const result = checkJsonLd(html);
     expect(result.status).toBe("pass");
     expect(result.detail).toBe("1 JSON-LD block found: Organization");
+  });
+
+  it("parses no block that opens more than 250,000 objects and arrays, and reports what it could not inspect", () => {
+    const dense = `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","x":[${"{},".repeat(250_000)}{}]}</script>`;
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      // The block may hold the only types on the page.
+      expect(checkJsonLd(dense)).toMatchObject({ status: "error", detail: "JSON-LD block too large to inspect", data: { blockCount: 0, oversized: true } });
+      // Beside a block that was read, the types found are a sample.
+      const read = '<script type="application/ld+json">{"@context":"https://schema.org","@type":"Organization"}</script>';
+      expect(checkJsonLd(read + dense)).toMatchObject({ status: "pass", detail: "1 JSON-LD block found: Organization (sample)",
+        data: { blockCount: 1, truncated: true, oversized: true } });
+      expect(parse.mock.calls.filter(([text]) => typeof text === "string" && text.length > 100_000)).toEqual([]);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it("handles many JSON-LD blocks (10+)", () => {

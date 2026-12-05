@@ -13,6 +13,11 @@ function apiSummary(api: Check | undefined, contract?: Check, graphql?: Check): 
   return undefined;
 }
 
+// A stored sample can omit links that were counted.
+function recorded(sample: unknown[], total: unknown): boolean {
+  return sample.length > 0 || typeof total === "number" && total > 0;
+}
+
 export function summarizeSeparation(checks: Check[], contract?: Check, graphql?: Check): string {
   const byId = new Map(checks.map(check => [check.id, check]));
   const parts: string[] = [];
@@ -23,7 +28,7 @@ export function summarizeSeparation(checks: Check[], contract?: Check, graphql?:
   if (docs?.data?.linkedAndFetched === true) {
     parts.push("Developer docs linked and fetched");
   } else {
-    if (Array.isArray(docs?.data?.linkedUrls) && docs.data.linkedUrls.length) parts.push("Developer docs linked");
+    if (Array.isArray(docs?.data?.linkedUrls) && recorded(docs.data.linkedUrls, docs.data.linkedUrlsTotal)) parts.push("Developer docs linked");
     if (Array.isArray(docs?.data?.verifiedUrls)) {
       if (docs.data.verifiedUrls.length) parts.push("Developer docs verified");
       else if (Array.isArray(docs.data.observations) && docs.data.observations.some(o => o?.state === "homepage-fallback")) {
@@ -34,7 +39,7 @@ export function summarizeSeparation(checks: Check[], contract?: Check, graphql?:
   const sdk = byId.get("sdk_references");
   if (sdk?.status === "pass") {
     const links = sdk.data?.packageLinks;
-    parts.push(Array.isArray(links) && links.length ? "Package registry linked" : "SDK/package reference found");
+    parts.push(Array.isArray(links) && recorded(links, sdk.data?.packageLinksTotal) ? "Package registry linked" : "SDK/package reference found");
   }
   const webhook = byId.get("webhook_support");
   if (webhook?.status === "pass") {

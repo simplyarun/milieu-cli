@@ -1,9 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import type { HttpResponse, ScanContext } from "../../../core/types.js";
+import type { HttpErrorKind, HttpResponse, HttpSuccess, ScanContext } from "../../../core/types.js";
 
 vi.mock("../../../utils/http-client.js", () => ({
   httpGet: vi.fn(),
 }));
+// Only the real client loaded through importActual reaches these two modules.
+const undiciFetch = vi.hoisted(() => vi.fn());
+vi.mock("undici", async (importOriginal) => ({ ...await importOriginal<typeof import("undici")>(), fetch: undiciFetch }));
+vi.mock("../../../utils/ssrf.js", () => ({ validateDns: vi.fn(async () => ({ safe: true, addresses: ["93.184.216.34"] })) }));
 
 import { robotsInventoryLines } from "../../../render/robots-inventory.js";
 import { runReachabilityBridge } from "../index.js";
@@ -135,6 +139,44 @@ describe("robots declarations by purpose", () => {
   });
 });
 
+describe("robots.txt Sitemap lines handed to Standards", () => {
+  const text = (url: string): HttpSuccess => ({ ok: true, url, status: 200, headers: { "content-type": "text/plain" },
+    body: "User-agent: *\nAllow: /\nSitemap: https://example.com/a.xml", redirects: [], durationMs: 1 });
+  const failed = (kind: HttpErrorKind, statusCode?: number) => (url: string): HttpResponse =>
+    ({ ok: false, error: { kind, message: kind, url, ...(statusCode && { statusCode }) } });
+  async function handedOn(robots: (url: string) => HttpResponse) {
+    mockHttpGet.mockReset();
+    mockHttpGet.mockImplementation(async url => url.endsWith("/robots.txt") ? robots(url) : makeSuccess(url));
+    const ctx = makeCtx();
+    const bridge = await runReachabilityBridge(ctx);
+    return { shared: ctx.shared, check: bridge.checks.find(c => c.id === "robots_txt")! };
+  }
+
+  // A file that was cut or never read may declare a sitemap the scan did not see.
+  it.each<[string, (url: string) => HttpResponse]>([
+    ["interrupted", url => ({ ...text(url), bodyIncomplete: true })],
+    ["ranged", url => ({ ...text(url), headers: { "content-type": "text/plain", "content-range": "bytes 0-58/900000" } })],
+    ["larger than the read limit", failed("body_too_large", 200)],
+    ["refused by the request budget", makeBudgetDenied],
+    ["answered with HTTP 503", failed("http_error", 503)],
+    ["timed out", failed("timeout")],
+  ])("reports the list as cut when robots.txt was %s", async (_, robots) => {
+    const { shared, check } = await handedOn(robots);
+    expect(check.status).toBe("error");
+    expect(shared.robotsSitemapsCut).toBe(true);
+  });
+
+  it.each<[string, (url: string) => HttpResponse, string[]]>([
+    ["absent", failed("http_error", 404), []],
+    ["an HTML page", makeSuccess, []],
+    ["read in full", text, ["https://example.com/a.xml"]],
+  ])("reports the list as whole when robots.txt was %s", async (_, robots, sitemaps) => {
+    const { shared } = await handedOn(robots);
+    expect(shared.robotsSitemaps).toEqual(sitemaps);
+    expect(shared.robotsSitemapsCut).toBeUndefined();
+  });
+});
+
 describe("origin reachability after transient failures", () => {
   it.each(["https", "http"])("aborts when every %s origin probe fails at transport", async scheme => {
     const baseUrl = scheme + "://example.com";
@@ -156,4 +198,15 @@ describe("origin reachability after transient failures", () => {
     });
     expect((await runReachabilityBridge(makeCtx())).abort).toBeUndefined();
   });
+
+  it.each(["EHOSTDOWN", "ENETDOWN", "EADDRNOTAVAIL", "ECONNABORTED", "EPROTO"])(
+    "aborts when every connection fails with %s", async code => {
+      const { httpGet: realHttpGet } = await vi.importActual<typeof import("../../../utils/http-client.js")>("../../../utils/http-client.js");
+      undiciFetch.mockReset().mockRejectedValue(new TypeError("fetch failed", { cause: { code } }));
+      // The retry adds only a 2-second wait to each probe; classification decides the abort.
+      mockHttpGet.mockImplementation((url, opts) => realHttpGet(url, { ...opts, retry: false }));
+      expect(await runReachabilityBridge(makeCtx())).toMatchObject({
+        abort: true, abortReason: code === "EPROTO" ? "ssl_error" : "network_error", score: 0,
+      });
+    });
 });

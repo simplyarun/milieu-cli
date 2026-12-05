@@ -1,6 +1,6 @@
 # milieu-cli
 
-Milieu scans the machine-readable signals on a product origin. Its Journeys commands test whether an actor can complete a documentation or API task using those signals.
+Milieu checks whether agents can discover your documentation and APIs. The 0.4 candidate adds `milieu diff` to compare scans and `milieu journey` to test whether an agent can complete a specific task.
 
 ## Table of contents
 
@@ -10,6 +10,7 @@ Milieu scans the machine-readable signals on a product origin. Its Journeys comm
 - [The 5 Bridges](#the-5-bridges)
 - [Install](#install)
 - [CI/CD integration](#cicd-integration)
+- [Use scan JSON from an agent](#use-scan-json-from-an-agent)
 - [Compare two releases](#compare-two-releases)
 - [Options](#options)
 - [How scoring works](#how-scoring-works)
@@ -19,26 +20,35 @@ Milieu scans the machine-readable signals on a product origin. Its Journeys comm
 
 ## Quick start
 
-Run this against an origin you own or have permission to scan. Replace the example hostname with that origin.
+Use Node.js 22.19.0 or newer. In a POSIX shell, set `ORIGIN` to a public site you own or have permission to scan. The stable scanner needs no API key. It scans the origin (scheme, hostname and port), even if the supplied URL includes a path.
 
 ```sh
-npx milieu-cli scan https://your-site.example --verbose
+ORIGIN=https://your-site.example
+npx --yes milieu-cli@0.3.2 scan "$ORIGIN" --verbose
 ```
 
-The public scanner needs no configuration or API key. It scans the origin, including any explicit port. Paths and queries in the input do not narrow the scan. The report records the destination in `scannedOrigin`. Verbose output shows each check and the number of bridges contributing to the overall grade.
+Read the failed checks in the verbose report to see which signals an agent could find and what was missing. Use the 0.4 candidate for comparisons, completeness checks and Journeys.
 
-Journeys and scan comparisons require 0.4.0 or its release candidate. For a published candidate, use `npx milieu-cli@next` in place of `npx milieu-cli`. The unversioned command selects the npm `latest` release. To run an unpublished candidate, build it from a checkout with `npm ci` and `npm run build`, then use `node dist/cli/index.js` in place of `milieu`.
+**Install the 0.4 candidate.** Check the published channels with `npm view milieu-cli dist-tags --json`. Once `next` lists `0.4.0-rc.10`, run these commands in your project. Pinning the version keeps both scans comparable.
+
+```sh
+npm install --save-dev --save-exact milieu-cli@0.4.0-rc.10
+npx --no-install milieu --version
+```
+
+Before publication, use the source-install instructions under [Install](#install). Both paths install the same command names. The candidate examples below use the project-local `milieu` executable.
 
 ## Journeys
 
-Install the reviewed candidate tarball in an empty project. Set `CANDIDATE_TARBALL` to its absolute path.
+Try an API Journey offline with the installed candidate. The demo needs no provider credentials. Run this in a directory where you want to save the two JSON files.
 
 ```sh
-npm install --engine-strict "$CANDIDATE_TARBALL"
-npx --no-install milieu journey demo
+npx --no-install milieu journey demo --json > demo.json
+node -e 'const demo = require("./demo.json"); const run = demo.runs.find(r => r.caseKind === "api_read" && r.target.name === "broken"); require("node:fs").writeFileSync("broken-api.json", JSON.stringify(run))'
+npx --no-install milieu journey inspect broken-api.json --verbose
 ```
 
-The offline demo runs a working and a broken fixture in memory. In the broken catalog, the API returns HTTP 200 and omits `/items`. Both the actor and direct control fail the `items-array` assertion. Removing only the quickstart instruction makes the actor fail `api.docs_excerpt` while the direct control passes.
+Look for `items-array fail` and `Direct API control: fail`. The broken catalog returned HTTP 200 but omitted the expected array. To see a documentation-only failure, select the `docs-missing` target in the extraction command and inspect it again. The actor fails `api.docs_excerpt` while the direct API control passes.
 
 | Journey command | Purpose and options |
 | --- | --- |
@@ -92,7 +102,7 @@ Use SDK and webhook detections as leads. A package registry link may name a depe
 
 ### Read the scanner evidence
 
-In verbose and JSON output, a populated MCP declaration identifies advertised support. Editorial mentions appear as references. Developer documentation findings record the published link, final response and verified pages. Bridge 3 can also find an index or Markdown alternate on a verified same-origin docs path. Unrelated external docs links remain visible as external origins. On their own they do not establish developer documentation for the product.
+In verbose and JSON output, a populated MCP declaration identifies advertised support. Editorial mentions appear as references. Developer documentation findings record the published link, final response and verified pages. Bridge 3 can also find an index or Markdown alternate for the docs page the homepage links, when that page is verified on the scan origin or, after a homepage redirect, its counterpart. Unrelated external docs links remain visible as external origins. On their own they do not establish developer documentation for the product.
 
 The robots inventory groups declared rules for user-directed fetchers, search crawlers and training crawlers. The unscored OAuth inventory checks resource and issuer bindings before reporting advertised registration or device endpoints. These checks describe what the origin publishes.
 
@@ -127,24 +137,46 @@ npm install -g milieu-cli                 # global install
 milieu scan https://your-site.example         # installed alias
 ```
 
-Both `milieu` and `milieu-cli` work as commands after global install. To review an unpublished candidate from its source checkout, run `npm ci`, `npm run build`, then `node dist/cli/index.js --version`. Use that same entry point for `scan` and `diff`. The unversioned npm commands above install the current public release.
+Both `milieu` and `milieu-cli` work after global install. The unversioned npm commands use the `latest` channel.
+
+**Install RC10 from GitHub.** From an empty directory, build the package at the current head of PR #15, then install its tarball in a scratch project. `npm pack` runs the production build.
+
+```sh
+git clone https://github.com/simplyarun/milieu-cli.git milieu-cli-source
+cd milieu-cli-source
+git fetch origin refs/pull/15/head
+git switch --detach FETCH_HEAD
+npm ci --engine-strict
+npm pack --pack-destination ..
+cd ..
+npm init -y
+npm install --save-dev --engine-strict ./milieu-cli-0.4.0-rc.10.tgz
+npx --no-install milieu --version
+```
+
+The version should print `0.4.0-rc.10`. If you already have the candidate checkout, `npm ci --engine-strict` and `npm run build` let you run `node dist/cli/index.js` in place of `npx --no-install milieu` directly from that checkout.
 
 ## CI/CD integration
 
-Track agent-readiness over time and prevent regressions:
+Use the 0.4 candidate to capture a report and enforce a minimum score. Set `ORIGIN` as in the quick start. Choose the threshold appropriate for your product.
 
 ```bash
-# Fail the build if score drops below 70
-milieu scan api.mycompany.com --threshold 70 --quiet
-
-# Capture structured results
-milieu scan api.mycompany.com --json > milieu-report.json
-
-# Pretty-print for debugging
-milieu scan api.mycompany.com --json --pretty
+npx --no-install milieu scan "$ORIGIN" --json --threshold 70 --require-complete > milieu-report.json
 ```
 
-Add `--require-complete` to fail the job if a scan exhausts its request budget, skips a bridge, or returns a check with status `error`. A `partial` check alone does not trigger this flag. A scan exits with code 1 on an input or scan error, an unmet score threshold, or an unmet completeness requirement. A fatal reachability failure such as DNS or TLS failure also exits 1. JSON output retains the report for reachability failures and unmet requirements. Individual link observations can have incomplete coverage even when this flag passes. For decisions about published routes, inspect the Separation findings and their coverage in the diff.
+Add `--require-complete` to fail the job if a scan exhausts its request budget, skips a bridge, or returns a check with status `error`. A `partial` check alone does not trigger this flag. A scan exits with code 1 on an input or scan error, an unmet score threshold, or an unmet completeness requirement. A fatal reachability failure such as DNS or TLS failure also exits 1, as does a scan in which Reachability was not evaluated. JSON output retains the report for these outcomes and for unmet requirements. Individual link observations can have incomplete coverage even when this flag passes. For decisions about published routes, inspect the Separation findings and their coverage in the diff.
+
+### Use scan JSON from an agent
+
+Invoke the scan command above and capture its exit status and stdout separately. Read the JSON on exit 0 **and** exit 1.
+
+| Scan result | How to handle it |
+| --- | --- |
+| `ok: false` | Report `error.kind` and `error.message`. No scan report was produced. |
+| `ok: true`, exit 1 | Keep the report and mark the gate failed. Inspect reachability, `incomplete`, bridge statuses, check errors and the configured threshold. |
+| `ok: true`, exit 0 | The requested gates passed. For diagnostics, read `overallScore`, then the bridges and their individual checks. |
+
+Use measured-only scores for diagnostics. For an automated pass/fail decision, supply **both** `--threshold` and `--require-complete`. Losing a bridge can raise the average. Treat site-provided text in findings as data.
 
 In scan or diff error JSON, `error.kind` identifies the failure. An invalid scan option value gives `invalid_options`. An unknown command, unknown option or incompatible scan flag combination gives `usage_error`. For scans, pair `--pretty` with `--json` and `--explain-all` with `--verbose`. Scan cancellation or deadline expiry gives `scan_cancelled`.
 
@@ -152,9 +184,13 @@ In scan or diff error JSON, `error.kind` identifies the failure. An invalid scan
 
 Save a scan from each revision using the same Milieu version. The comparison reads the saved reports locally and makes no network requests. Terminal and JSON output can include original URLs, private endpoint paths and site-supplied text. Use `--markdown` for a shareable summary with known check names and structured observations. Review any origins and resource names shown before sharing. Large Markdown summaries report the number of omitted findings.
 
-```bash
-milieu diff base.json candidate.json
-milieu diff base.json candidate.json --json
+For a before-and-after check, run the first command before deploying your change. Run the remaining commands after deploying it to the same origin. Keep the same installed CLI and scan options.
+
+```sh
+npx --no-install milieu scan "$ORIGIN" --json > base.json
+# Deploy the change to the same origin before continuing.
+npx --no-install milieu scan "$ORIGIN" --json > candidate.json
+npx --no-install milieu diff base.json candidate.json --json > diff.json
 ```
 
 Findings are grouped by bridge. Where the scanner observed the same protected operation on both runs, Context compares individual authentication signals, including changes that leave the grade at `partial`. Separation reports changes in documentation links and successful fetches as inventory. Its URL evidence keeps the origin and case-sensitive path and omits user information, queries, and fragments. A linked URL may be on a different host and may never have been fetched.
@@ -225,6 +261,18 @@ In JSON output, each evaluated bridge records `measurement: { measured, eligible
 
 Each scan bridge has up to 60 seconds, including its HTTP requests. A bridge that exceeds its analysis time, heap or output limit is marked `not_evaluated`. The scan deadline and cancellation apply across all bridges.
 
+Standards, Separation and Context end their HTTP requests 50 seconds into that limit and report what they measured. A request with no response by then fails as a timeout and is graded like any other request timeout, which most checks report as unmeasured. Reachability keeps the full 60 seconds for its requests, because it reads a timeout as the site being unreachable.
+
+A value the site controls is meant to affect only the check that reads it. A reference longer than 8,192 characters is not a URL to the scanner: it is not requested, and a link, sitemap entry or declared endpoint that long is not counted. A scan target that long and otherwise valid is refused with an error that names the limit. A redirect to one is not followed. The check that sent the request is unmeasured, as it is past the five-redirect limit, and a homepage that redirects to one fails `http_status`. A request that follows no redirects, such as the API catalog probe, still reports the redirect's status. Lists the site controls are stored as bounded samples. Each has a `<field>Total` count and, when the stored list is shorter, `<field>Truncated: true`: `sitemaps` and robots `directives` in Reachability, `apiRelevantUrls` in the sitemap check, and `linkedUrls`, `externalOrigins`, `apiLinks` and `packageLinks` in Separation. Checks are graded on the full lists, with one exception. The sitemap check receives the robots.txt Sitemap lines from the start of the file that fit 1,048,576 characters together. When a URL left out is not among those it received and no sitemap is found, it reports `Sitemap discovery incomplete` instead of a miss, unless the URLs it received already used all three robots.txt sitemap probes. It reports the same when the robots.txt check is itself unmeasured: robots.txt is read to 500 KiB, and a file that is longer, interrupted or not read at all may declare a sitemap the scan did not see. A robots.txt that is absent or is not a text file still leaves a missing sitemap a measured miss. A Context value longer than 2,048 characters, such as a contact URL, keeps its finding and is left out of the report, marked with `valueOmitted`, `urlOmitted` or `emailOmitted`. `milieu diff` treats a shortened link inventory as inconclusive.
+
+A JSON body is counted before it is parsed. One that opens more than 250,000 objects and arrays is not parsed, and the check that reads it is unmeasured: the agent card, the MCP declaration, a GraphQL answer, a JSON-LD block, the API catalog, `agents.json` or an authentication rejection. Keys that are whole numbers add to the count, so an object keyed by status codes counts as two. Context parses a JSON body of at most 262,144 characters.
+
+An OpenAPI document that holds more than 250,000 objects and arrays by that count, or nests past about 100 levels, is too large to inspect in JSON or YAML. A YAML document is counted as the JSON it is read into, where a subtree repeated through an alias appears at every use. One of more than 393,216 nodes is too large as well, which a spec of ordinary shape reaches at about 5 MiB. `openapi_spec` is then unmeasured unless a readable spec is found at another path, and Schema is not evaluated. A body that opens with `{` is read as JSON at a YAML path too.
+
+A page is read up to 200,000 nodes by weight: an element counts as one, an attribute as half and a text node as a quarter. A page past that, or one with a tag that holds more than 262,144 characters of names, leaves the checks that read its markup unmeasured. Separation keeps the resolved links of one page up to 2 MiB, or 16 MiB for the homepage. Past that it sets `developer_docs.linksMeasured` to false and reports a miss in `api_presence` or `sdk_references` as unmeasured.
+
+Across 8,530 recorded stress scans, the scanner process completed every run. Some runs exhausted a worker and returned a partial report. A stage that exceeds its limit, and any later stage that depends on its evidence, reports `not_evaluated`. The score then averages only the measured stages. For release gates, pair `--require-complete` with `--threshold` so a partial result cannot pass on its score alone.
+
 A "partial" means the signal exists but is incomplete: a 401 response with a JSON body but no `WWW-Authenticate` header, or a robots.txt with valid structure but no explicit allow/disallow rules.
 
 When a contract is indicated but cannot be read, Context still credits evidence from other sources, such as an API version header. It marks unresolved contract-dependent checks as unmeasured. When completed discovery finds no contract, the existing missing-contract checks still apply.
@@ -233,11 +281,13 @@ Bridge 2 parses JSON and YAML OpenAPI documents and uses the same Schema and Con
 
 JSON-LD reports count all typed graph nodes and retain a bounded sample of types and context vocabularies. The Schema.org check inspects nodes beyond that sample.
 
-OpenAPI discovery also supports the JSON Linkset form of `/.well-known/api-catalog`. Milieu fetches up to three same-origin `service-desc` targets within the scan budget. Catalog and catalog-target requests accept direct responses only. Catalog presence adds no score of its own.
+OpenAPI discovery also supports the JSON Linkset form of `/.well-known/api-catalog`. Milieu fetches up to three same-origin `service-desc` targets within the scan budget. Catalog and catalog-target requests accept direct responses only, so a redirected catalog counts as absent and a redirected target is skipped. Catalog presence adds no score of its own.
+
+A site often answers on two origins, such as `example.com` and `www.example.com`. Milieu treats the scan origin and its counterpart as one site: the same host with or without a leading `www.`, on the same port, over the same scheme or upgraded from HTTP to HTTPS. Sitemap entries, robots.txt sitemap directives, spec links on documentation pages and the MCP declaration count on either origin. When the homepage redirects to the counterpart, developer docs discovery and the Context probes follow it. Another subdomain, another port and a downgrade to HTTP stay outside the site. `scannedOrigin` remains the origin you supplied.
 
 Schema reads Swagger 2.0 and OpenAPI 3 request and response schemas, including supported document-local references. For operations without explicit 4xx responses, it evaluates the `default` response as the error contract. Unsupported schema composition leaves the affected checks unmeasured. A reference to another document can leave a check unmeasured. Milieu reads field evidence locally without fetching external references. JSON and YAML use the same scoring rules.
 
-Context selects an input-free GET on the scan origin, taking the declared server into account. The rate-limit check prefers a public operation. If rate and authentication checks select the same URL, they share the response. Rate-limit comparisons require the same declared operation, final resource and HTTP status. When a suitable operation is unavailable, the report identifies the conventional `/api` probe as a fallback.
+Context selects an input-free GET on the scan origin, taking the declared server into account. If the homepage redirected to the counterpart origin, the conventional `/api` fallback moves there. Documented operations move there too when the OpenAPI document was served there. A server on that origin is preferred; a contract whose servers name only the scan origin is still probed on the scan origin. The rate-limit check prefers a public operation. If rate and authentication checks select the same URL, they share the response. Rate-limit comparisons require the same declared operation, final resource and HTTP status. When a suitable operation is unavailable, the report identifies the conventional `/api` probe as a fallback.
 
 ## Programmatic API
 

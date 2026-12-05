@@ -1,9 +1,16 @@
-import { parseReference } from "../../utils/url.js";
+import { effectiveOrigin, MAX_URL_LENGTH, parseReference } from "../../utils/url.js";
 import { mediaType } from "../../utils/http-types.js";
 import { httpGet } from "../../utils/http-client.js";
+import { OVERSIZED, readJson } from "../standards/probe-evidence.js";
 import type { HttpResponse, ScanContext } from "../../core/types.js";
 import { collectOperations, openApiServerUrl, swaggerBasePath, type ParsedOpenApiSpec } from "../schema/oas-types.js";
 import { operationParameters, resolvePathItem, resolveRequestBody, SchemaWorkBudget, SchemaWorkLimit } from "../schema/schema-sources.js";
+
+/**
+ * The bridge holds the parsed OpenAPI document, which can be most of its heap, while it reads the answers to its
+ * own requests. So it parses a JSON body of at most this many characters, about 10 MB parsed.
+ */
+export const CONTEXT_JSON_SIZE = 262_144;
 
 export interface Probe {
   probeUrl: string;
@@ -33,15 +40,26 @@ function serverBase(spec: ParsedOpenApiSpec, servers: unknown, origin: string, d
 export function selectProbe(ctx: ScanContext, purpose: "rate" | "auth", budget = new SchemaWorkBudget()): Probe {
   const spec = ctx.shared.openApiSpec;
   const documentUrl = ctx.shared.openApiCheck?.data?.documentUrl;
-  const fallback: Probe = { method: "GET", probeSource: "fallback", probeUrl: ctx.baseUrl + "/api" };
+  const site = effectiveOrigin(ctx.baseUrl, ctx.shared.pageUrl);
+  const fallback: Probe = { method: "GET", probeSource: "fallback", probeUrl: site + "/api" };
   if (!spec) return fallback;
   const document = typeof documentUrl === "string" ? documentUrl : undefined;
+  // The canonical origin widens the probe scope only when the contract itself was served there.
+  const origins = site !== ctx.baseUrl && document && URL.parse(document)?.origin === site ? [site, ctx.baseUrl] : [ctx.baseUrl];
+  // A server on the canonical origin is preferred; one that names the scan origin is still in scope.
+  const locate = (servers: unknown) => {
+    for (const origin of origins) {
+      const base = serverBase(spec, servers, origin, document, budget);
+      if (base !== null) return { origin, base };
+    }
+    return null;
+  };
   const isProtected = (security: unknown): boolean => Array.isArray(security) && security.length > 0 &&
     security.every(s => {
       budget.charge();
       return s && typeof s === "object" && !Array.isArray(s) && Object.keys(s).length > 0;
     });
-  let defaultBase: string | null | undefined;
+  let defaultServer: ReturnType<typeof locate> | undefined;
   let defaultProtection: boolean | undefined;
   let inherited: Probe | undefined;
   for (const [path, method, op] of collectOperations(spec, budget)) {
@@ -57,16 +75,19 @@ export function selectProbe(ctx: ScanContext, purpose: "rate" | "auth", budget =
       if (!body || body.required) continue;
     }
     const servers = op.servers !== undefined ? op.servers : item.servers;
-    let base: string | null;
+    let server: ReturnType<typeof locate>;
     if (servers === undefined || spec.swagger === "2.0") {
-      if (defaultBase === undefined) defaultBase = serverBase(spec, spec.servers, ctx.baseUrl, document, budget);
-      base = defaultBase;
+      if (defaultServer === undefined) defaultServer = locate(spec.servers);
+      server = defaultServer;
     } else {
-      base = serverBase(spec, servers, ctx.baseUrl, document, budget);
+      server = locate(servers);
     }
-    if (base === null) continue;
-    const url = new URL(ctx.baseUrl + base + path);
-    if (url.origin !== ctx.baseUrl || url.pathname !== base + path) continue;
+    if (server === null) continue;
+    const { origin, base } = server;
+    const url = new URL(origin + base + path);
+    if (url.origin !== origin || url.pathname !== base + path) continue;
+    // Another operation or the fallback can still be measured; a longer URL is one the scanner never requests.
+    if (url.href.length > MAX_URL_LENGTH) continue;
     const protectedGet = op.security === undefined
       ? (defaultProtection ??= isProtected(spec.security)) : isProtected(op.security);
     if (purpose === "rate") {
@@ -112,7 +133,7 @@ export function observeProbe(probe: Probe, result: HttpResponse) {
   let json = false;
   if (probe.probeSource === "fallback" && response && !html && /^[{\[]/.test(sample) &&
       (!contentType || contentType === "application/json" || contentType.endsWith("+json"))) {
-    try { JSON.parse(response.body); json = true; } catch { /* A truncated or invalid body cannot establish an API fallback. */ }
+    try { json = readJson(response.body, CONTEXT_JSON_SIZE) !== OVERSIZED; } catch { /* A truncated or invalid body cannot establish an API fallback, nor can one too large to parse. */ }
   }
   const authChallenge = (httpStatus === 401 || httpStatus === 403) && Boolean(response?.headers["www-authenticate"]);
   const sameResource = responseUrl === probe.probeUrl && !hasQuery && !final?.username && !final?.password;

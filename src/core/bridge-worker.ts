@@ -5,17 +5,17 @@ import {
 } from "../bridges/index.js";
 import { runWithBridgeTransport, type HttpGetOptions } from "../utils/http-client.js";
 import { analysisLimit, finishAnalysis } from "../utils/analysis-worker-entry.js";
-import { fitsBridgeOutput } from "./bridge-output.js";
+import { fitsBridgeOutput, oversizedProbe, packEvidence, unpackEvidence } from "./bridge-output.js";
 import type { BridgeJob, BridgeProbe } from "./bridge-session.js";
-import type { ScanContext } from "./types.js";
+import type { ScanContext, SharedState } from "./types.js";
 
 const job: BridgeJob = workerData;
 const runners = { 1: runReachabilityBridge, 2: runStandardsBridge, 3: runSeparationBridge, 4: runSchemaBridge, 5: runContextBridge };
 
-class ProbeLimit extends Error {}
-
 function probe<T>(url: string, options: HttpGetOptions | undefined, binary: boolean): Promise<T> {
-  if (!fitsBridgeOutput({ url, options }, 64 * 1024, false)) throw new ProbeLimit();
+  // Not retried, not counted against the request budget, and never read as the target being unreachable.
+  const refused = oversizedProbe(url, options);
+  if (refused) return Promise.resolve(refused as T);
   return new Promise(resolve => {
     const { port1, port2 } = new MessageChannel();
     port1.once("message", (value: T) => { port1.close(); resolve(value); });
@@ -25,7 +25,11 @@ function probe<T>(url: string, options: HttpGetOptions | undefined, binary: bool
 }
 
 async function analyzeBridge(): Promise<void> {
-  const context: ScanContext = { ...job.context, shared: job.snapshot ? deserialize(job.snapshot) : {} };
+  const shared: SharedState = job.snapshot ? unpackEvidence(deserialize(job.snapshot)) : {};
+  // Parsed here, in the bridges that read it. As a structured clone the spec cost every later bridge several times
+  // its JSON text, and Separation does not read it at all.
+  if (job.id >= 4 && shared.openApiSpecText) shared.openApiSpec = JSON.parse(shared.openApiSpecText);
+  const context: ScanContext = { ...job.context, shared };
   const result = await runWithBridgeTransport({
     get: (url, options) => probe(url, options, false),
     bytes: (url, options) => probe(url, options, true),
@@ -37,10 +41,11 @@ async function analyzeBridge(): Promise<void> {
   if (!fitsBridgeOutput(result, reportLimit, false)) {
     analysisLimit("Bridge report exceeds the analysis output limit");
   } else if (job.id <= 2 && !result.abort) {
-    if (!fitsBridgeOutput(context.shared, snapshotLimit, true)) {
+    const evidence = packEvidence(context.shared);
+    if (!fitsBridgeOutput(evidence, snapshotLimit, true)) {
       analysisLimit("Shared evidence exceeds the analysis output limit");
     } else {
-      const snapshot = serialize(context.shared);
+      const snapshot = serialize(evidence);
       if (snapshot.byteLength > snapshotLimit) analysisLimit("Shared evidence exceeds the analysis output limit");
       else finishAnalysis({ result, snapshot }, [snapshot.buffer]);
     }
@@ -52,8 +57,7 @@ async function analyzeBridge(): Promise<void> {
 try {
   await analyzeBridge();
 } catch (error) {
-  if (error instanceof ProbeLimit) analysisLimit("Probe exceeds the analysis output limit");
-  else if (error instanceof RangeError) analysisLimit("Bridge exceeds analysis capacity");
+  if (error instanceof RangeError) analysisLimit("Bridge exceeds analysis capacity");
   else throw new Error("Bridge analysis failed");
 } finally {
   job.transport.close();

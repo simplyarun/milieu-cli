@@ -37,6 +37,20 @@ describe("MCP declaration inspection", () => {
       expect(JSON.stringify(check)).not.toContain("opaque");
     }
   });
+  const canonical = "https://www.example.com/.well-known/mcp.json";
+  it("attributes a declaration reached through the site's www redirect", async () => {
+    const declared = await inspect({ ...json({ tools: [tool("read_catalog")] }), url: canonical, redirects: [url] });
+    expect(declared).toMatchObject({ detected: true, check: { status: "pass", data: { probeState: "declared", finalUrl: canonical } } });
+  });
+  it("measures a 404 reached through the site's www redirect as absent", async () => {
+    const { check } = await inspect({ ok: false, error: { kind: "http_error", url: canonical, statusCode: 404, message: "missing" } });
+    expect(check).toMatchObject({ status: "fail", data: { probeState: "absent", finalUrl: canonical, statusCode: 404 } });
+  });
+  it.each(["https://www.example.com/404", "https://www.example.com/.well-known/mcp.json?from=apex", "http://www.example.com/.well-known/mcp.json"])(
+    "leaves a same-site 404 at %s unmeasured", async target => {
+      const { check } = await inspect({ ok: false, error: { kind: "http_error", url: target, statusCode: 404, message: "missing" } });
+      expect(check).toMatchObject({ status: "error", data: { probeState: "unmeasured" } });
+    });
   it.each([{ tools: "garden" }, { mcpServers: {} }, { serverInfo: { name: "x" }, transport: {} },
     { tools: [{}] }, { prompts: [] }, { resources: [{ name: "bad", uri: "not a URI" }] },
     { mcp_version: "1" }, { tools: [{ name: "search_docs", inputSchema: {} }] }, null])(
@@ -61,6 +75,43 @@ describe("MCP declaration inspection", () => {
     const { check } = await inspect(json({ tools: names.map(tool) }));
     expect(check.data).toMatchObject({ probeState: "declared", capabilities: { productActions, docsSearch } });
     expect(discoveryGuidance(check).join(" ")).toContain("MCP client");
+  });
+  it("parses no body that names no declaration key, and still reports a measured miss", async () => {
+    // A catch-all site answers the well-known path with its ordinary page; parsing a dense one can hold over 20 times its size.
+    const body = '{"a":"\u2019","x":[' + "{},".repeat(1000) + "{}]}";
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      const { check } = await inspect({ ...json({}), body });
+      expect(check).toMatchObject({ status: "fail", data: { probeState: "unrecognized" } });
+      expect(parse.mock.calls.filter(([text]) => text === body)).toEqual([]);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+  it("parses no declaration that opens more than 250,000 objects and arrays, and leaves the probe unmeasured", async () => {
+    const body = `{"tools":[${JSON.stringify(tool("read_catalog"))}],"x":[${"{},".repeat(250_000)}{}]}`;
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      const { check, detected } = await inspect({ ...json({}), body });
+      expect(detected).toBe(false);
+      expect(check).toMatchObject({ status: "error", detail: "MCP declaration probe unmeasured (response too large to inspect)",
+        data: { probeState: "unmeasured", declaration: false } });
+      expect(parse.mock.calls.filter(([text]) => text === body)).toEqual([]);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+  it.each(["serverInfo", "mcpServers", "tools", "resources", "prompts"])("still reads a declaration whose %s key is written with unicode escapes", async key => {
+    const declarations: Record<string, unknown> = {
+      serverInfo: { serverInfo: { name: "x" }, transport: { type: "http", url: "https://example.com/mcp" } },
+      mcpServers: { mcpServers: { x: { url: "https://example.com/mcp" } } },
+      tools: { tools: [tool("read_catalog")] },
+      resources: { resources: [{ name: "x", uri: "https://example.com/r" }] },
+      prompts: { prompts: [{ name: "x" }] },
+    };
+    const body = JSON.stringify(declarations[key]).replace(`"${key}"`, `"\\u${key.charCodeAt(0).toString(16).padStart(4, "0")}${key.slice(1)}"`);
+    expect(body).not.toContain(`"${key}"`);
+    expect((await inspect({ ...json({}), body })).check.status).toBe("pass");
   });
   it("retains editorial signals from each source as unscored references", async () => {
     const { check, detected } = await inspect(missing, "An article about Model Context Protocol", "mcp-server-sample");

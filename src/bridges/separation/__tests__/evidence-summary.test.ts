@@ -21,3 +21,8 @@ it("separates incidental docs fetches from published links", () => {
   expect(summarizeSeparation([pass("developer_docs", { linkedUrls: ["https://docs.example.com"], fetchedUrls: [] })])).toBe("Developer docs linked");
   expect(summarizeSeparation([{ id: "developer_docs", label: "Docs", status: "error" }])).toBe("Docs discovery incomplete");
 });
+
+it("credits links counted but left out of a stored sample", () => {
+  expect(summarizeSeparation([pass("developer_docs", { linkedUrls: [], linkedUrlsTotal: 1, fetchedUrls: [] }),
+    pass("sdk_references", { packageLinks: [], packageLinksTotal: 1 })])).toBe("Developer docs linked · Package registry linked");
+});

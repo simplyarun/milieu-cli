@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Check, HttpResponse, HttpSuccess } from "../../../core/types.js";
-import { contractRoutes, htmlLinks, linkedDocWasFetched } from "../published-routes.js";
+import { contractRoutes, HOME_LINKS_SIZE, htmlLinks, linkedDocWasFetched, readDocument, urlSample } from "../published-routes.js";
 
 const origin = "https://example.com";
 const endpoint = origin + "/definitions/v1";
@@ -46,6 +46,26 @@ describe("published routes to a validated API description", () => {
     expect(found.capabilities[0].routes).toEqual([{ source: doc.url, target: endpoint }]);
     expect(linkedDocWasFetched({ homeLinks: htmlLinks(home.body, home.url),
       docs: [{ requestedUrl: origin + "/docs", response: doc }] }, home)).toBe(true);
+  });
+
+  it("reads no link longer than a URL the scan uses", () => {
+    const link = (length: number) => origin + "/docs/" + "a".repeat(length - origin.length - 6);
+    // 8,192 characters is the longest reference the scan treats as a URL, whichever check reads it.
+    expect(htmlLinks(anchor(link(8192)) + anchor(link(8193)), origin + "/").map(url => url.href)).toEqual([link(8192)]);
+  });
+
+  it("resolves no relative link under a base href too long to use", () => {
+    const long = `<base href="https://example.com/${"p".repeat(8192)}/"><base href="/definitions/">`;
+    // The page's relative links point under that base, not under the page URL or a later base.
+    expect(htmlLinks(long + '<a href="v1">contract</a>', origin + "/docs").map(url => url.href)).toEqual([]);
+    expect(htmlLinks(long + `<a href="v1">contract</a><a href="${endpoint}">contract</a>`, origin + "/docs").map(url => url.href)).toEqual([endpoint]);
+  });
+
+  it("resolves relative links under a base href that is too long only in its query or fragment", () => {
+    const long = "x".repeat(9000);
+    for (const tail of ["#" + long, "?session=" + long, "?v=1#" + long]) {
+      expect(htmlLinks(`<base href="/definitions/${tail}"><a href="v1">contract</a>`, origin + "/docs").map(url => url.href)).toEqual([endpoint]);
+    }
   });
 
   it("recognizes only verified redirect aliases and treats redacted selections as ambiguous", () => {
@@ -103,5 +123,83 @@ describe("published routes to a validated API description", () => {
     const result = observe(home, [], { ...contract, status: "partial" });
     expect(result).toEqual({ complete: false, catalogVerified: false, capabilities: [] });
     expect(observe(home, []).complete).toBe(false);
+  });
+
+  it("leaves an over-long route out of the stored inventory and marks it incomplete", () => {
+    const long = origin + "/spec/" + "a".repeat(2049 - origin.length - 6);
+    const home = page(origin + "/", anchor(long) + anchor(endpoint));
+    const result = observe(home, [], contract, [endpoint, long]);
+    expect(result.complete).toBe(false);
+    expect(result.capabilities[0].routes).toEqual([{ source: home.url, target: endpoint }]);
+    const fits = long.slice(0, -1);
+    const ordinary = observe(page(home.url, anchor(fits)), [], contract, [endpoint, fits]);
+    expect(ordinary.complete).toBe(true);
+    expect(ordinary.capabilities[0].routes).toEqual([{ source: home.url, target: fits }]);
+    const catalogRoute = { source: origin + "/.well-known/api-catalog", target: long };
+    const catalog = observe(page(home.url, ""), [], { ...contract, data: { ...contract.data, source: "api-catalog", catalogRoute } }, [endpoint, long]);
+    expect(catalog).toMatchObject({ catalogVerified: true, complete: false, capabilities: [{ routes: [] }] });
+  });
+
+  it("leaves a route from an over-long source page out of the stored inventory and marks it incomplete", () => {
+    const docsUrl = (length: number) => origin + "/docs/" + "a".repeat(length - origin.length - 6);
+    const from = (length: number) => observe(page(origin + "/", anchor(docsUrl(length))), [page(docsUrl(length), anchor(endpoint))]);
+    expect(docsUrl(2048)).toHaveLength(2048);
+    expect(from(2048)).toMatchObject({ complete: true, capabilities: [{ routes: [{ source: docsUrl(2048), target: endpoint }] }] });
+    expect(from(2049)).toMatchObject({ complete: false, capabilities: [{ routes: [] }] });
+  });
+});
+
+describe("a document's link inventory", () => {
+  // Under this base every relative link resolves to 8,025 characters, which with the 300 bytes of its URL is 8,325.
+  const base = `<base href="${origin}/${"b".repeat(8000)}/">`;
+  const relative = (count: number) => Array.from({ length: count }, (_, i) => anchor("p" + String(i).padStart(3, "0"))).join("");
+
+  it("keeps the links that fit its size, in document order, and says when it left one out", () => {
+    const cut = readDocument(base + relative(300), origin + "/docs");
+    // 2 MiB holds 251 of them.
+    expect(cut).toMatchObject({ linksCut: true, links: { length: 251 } });
+    expect(cut.links.map(url => url.pathname.slice(-4))).toEqual(Array.from({ length: 251 }, (_, i) => "p" + String(i).padStart(3, "0")));
+    expect(readDocument(base + relative(251), origin + "/docs")).toMatchObject({ linksCut: false, links: { length: 251 } });
+  });
+
+  it("gives the homepage eight times the room of a docs page", () => {
+    expect(readDocument(base + relative(999), origin + "/", HOME_LINKS_SIZE)).toMatchObject({ linksCut: false, links: { length: 999 } });
+  });
+
+  it("counts a link once however often the page repeats it", () => {
+    const repeated = Array.from({ length: 20_000 }, (_, i) => anchor("p00" + i % 5 + "#section-" + i)).join("");
+    expect(readDocument(base + repeated, origin + "/docs")).toMatchObject({ linksCut: false, links: { length: 5 } });
+  });
+
+  it("marks the route inventory incomplete when the homepage or a docs page left links out", () => {
+    const docs = page(origin + "/docs", anchor(endpoint));
+    const home = page(origin + "/", anchor("/docs") + anchor(endpoint) + base + relative(2100));
+    const homeDocument = readDocument(home.body, home.url, HOME_LINKS_SIZE);
+    const fetched = [{ requestedUrl: origin + "/docs", response: docs }];
+    // The routes among the links kept are still reported.
+    expect(contractRoutes(contract, [endpoint], home, { homeLinks: homeDocument.links, homeDocument, docs: fetched })).toMatchObject({
+      complete: false, capabilities: [{ routes: [{ source: origin + "/", target: endpoint }, { source: origin + "/docs", target: endpoint }] }] });
+    const crowded = page(origin + "/docs", anchor(endpoint) + base + relative(300));
+    expect(observe(page(origin + "/", anchor("/docs")), [crowded])).toMatchObject({
+      complete: false, capabilities: [{ routes: [{ source: origin + "/docs", target: endpoint }] }] });
+    expect(observe(page(origin + "/", anchor("/docs")), [docs]).complete).toBe(true);
+  });
+});
+
+describe("bounded URL samples", () => {
+  const url = (length: number, i = 0) => { const head = origin + "/p" + i + "-"; return head + "a".repeat(length - head.length); };
+
+  it("keeps an entry of exactly the per-entry bound and counts a longer one", () => {
+    expect(urlSample("links", [url(2048, 1), url(2049, 2)])).toEqual({ links: [url(2048, 1)], linksTotal: 2, linksTruncated: true });
+    expect(urlSample("links", [url(2048, 1)])).toEqual({ links: [url(2048, 1)], linksTotal: 1 });
+  });
+
+  it("stores entries within a total character budget and counts those that do not fit", () => {
+    const urls = Array.from({ length: 20 }, (_, i) => url(2000, i));
+    const sample = urlSample("links", [...urls, url(768, 99)]);
+    expect(sample).toEqual({ links: [...urls.slice(0, 16), url(768, 99)], linksTotal: 21, linksTruncated: true });
+    expect(urlSample("links", [...urls.slice(0, 16), url(769, 99)])).toEqual({ links: urls.slice(0, 16), linksTotal: 17, linksTruncated: true });
+    const short = Array.from({ length: 120 }, (_, i) => url(40, i));
+    expect(urlSample("links", short)).toEqual({ links: short.slice(0, 100), linksTotal: 120, linksTruncated: true });
   });
 });

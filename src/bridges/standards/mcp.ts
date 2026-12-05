@@ -1,5 +1,5 @@
-import { parseReference } from "../../utils/url.js";
-import { isRecord as record } from "./probe-evidence.js";
+import { parseReference, sameSiteOrigin } from "../../utils/url.js";
+import { OVERSIZED, isRecord as record, readJson, spelledWord } from "./probe-evidence.js";
 import type { Check, HttpResponse } from "../../core/types.js";
 import { httpGet } from "../../utils/http-client.js";
 
@@ -61,9 +61,14 @@ function validServer(value: unknown): boolean {
   const url = text(value.url) ? parseReference(value.url) : null;
   return !!url && ["https:", "http:"].includes(url.protocol);
 }
+/** Every declaration readDeclaration accepts names one of these keys, so a body naming none is not parsed. */
+const DECLARATION_KEY = new RegExp(["serverInfo", "mcpServers", "tools", "resources", "prompts"].map(key => spelledWord(key)).join("|"));
 function readDeclaration(body: string) {
+  // A catch-all site serves its ordinary page here, and one parse of a dense body can exhaust the bridge's heap.
+  if (!DECLARATION_KEY.test(body)) return;
   let value: unknown;
-  try { value = JSON.parse(body); } catch { return; }
+  try { value = readJson(body); } catch { return; }
+  if (value === OVERSIZED) return value;
   if (!record(value)) return;
   const transports = Array.isArray(value.transport) ? value.transport : [value.transport];
   const serverCard = record(value.serverInfo) && text(value.serverInfo.name) &&
@@ -90,13 +95,16 @@ function classifyProbe(result: HttpResponse, requestedUrl: string) {
   const destination = URL.parse(result.ok ? result.url : result.error.url);
   const finalUrl = destination && ["https:", "http:"].includes(destination.protocol)
     ? destination.origin + destination.pathname : undefined;
-  const attributable = destination?.origin === new URL(requestedUrl).origin && !destination.username && !destination.password;
+  const requested = new URL(requestedUrl);
+  const attributable = !!destination && sameSiteOrigin(destination, requested) && !destination.username && !destination.password;
   const complete = attributable && result.ok && result.status >= 200 && result.status < 300 && result.status !== 206 &&
     !result.bodyIncomplete && result.headers["content-range"] === undefined;
-  const declaration = complete ? readDeclaration(result.body) : undefined;
-  const absent = attributable && finalUrl === requestedUrl && !destination?.search && !result.ok && result.error.kind === "http_error" && (statusCode === 404 || statusCode === 410);
-  const probeState: "declared" | "unrecognized" | "absent" | "unmeasured" = declaration ? "declared" : complete ? "unrecognized" : absent ? "absent" : "unmeasured";
-  const reason = !attributable ? "response outside the scanned origin" : result.ok ? "incomplete response" : result.error.kind;
+  const read = complete ? readDeclaration(result.body) : undefined;
+  // A body too large to parse may be a declaration.
+  const declaration = read === OVERSIZED ? undefined : read;
+  const absent = attributable && destination.pathname === requested.pathname && !destination.search && !result.ok && result.error.kind === "http_error" && (statusCode === 404 || statusCode === 410);
+  const probeState: "declared" | "unrecognized" | "absent" | "unmeasured" = declaration ? "declared" : complete && read !== OVERSIZED ? "unrecognized" : absent ? "absent" : "unmeasured";
+  const reason = read === OVERSIZED ? "response too large to inspect" : !attributable ? "response outside the scanned origin" : result.ok ? "incomplete response" : result.error.kind;
   return { statusCode, finalUrl, declaration, probeState, reason };
 }
 

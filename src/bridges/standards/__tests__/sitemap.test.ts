@@ -7,6 +7,7 @@ vi.mock("../../../utils/http-client.js", () => ({
 }));
 
 import { checkSitemap } from "../sitemap.js";
+import { fitsBridgeOutput } from "../../../core/bridge-output.js";
 import { httpGetBytes, type HttpBytesSuccess } from "../../../utils/http-client.js";
 
 const mockHttpGet = vi.fn<(url: string, options?: { timeout?: number }) => Promise<HttpSuccess | HttpFailure>>();
@@ -205,6 +206,54 @@ describe("checkSitemap", () => {
     expect(mockHttpGet).toHaveBeenCalledTimes(2); // only default non-.gz paths
   });
 
+  it("reads no location longer than a URL the scan uses", async () => {
+    const loc = (length: number) => "https://example.com/api/v1/" + "a".repeat(length - 27);
+    mockHttpGet.mockResolvedValueOnce(makeSuccess(makeSitemap([loc(8192), loc(8193)]))).mockResolvedValue(make404());
+    mockHttpGetBytes.mockResolvedValue(make404());
+    const result = await checkSitemap("https://example.com", []);
+    // 8,192 characters is the longest reference the scan treats as a URL, whichever check reads it.
+    expect(result.urls).toEqual([loc(8192)]);
+    expect(result.check.data).toMatchObject({ totalUrls: 1, apiRelevantUrls: [], apiRelevantUrlsTotal: 1, apiRelevantUrlsTruncated: true });
+  });
+
+  it("does not measure a miss when the robots.txt list was cut before the probe limit was reached", async () => {
+    mockHttpGet.mockResolvedValue(make404());
+    mockHttpGetBytes.mockResolvedValue(make404());
+    const robots = ["https://other-site.com/sitemap.xml", "https://example.com/a.xml", "https://example.com/a.xml"];
+    // A declaration past the cut could have been one of the three probed.
+    expect((await checkSitemap("https://example.com", robots, undefined, true)).check).toMatchObject({
+      status: "error", detail: "Sitemap discovery incomplete", data: { measured: false } });
+    expect((await checkSitemap("https://example.com", robots)).check).toMatchObject({
+      status: "fail", detail: "No XML sitemap found", data: { measured: true } });
+  });
+
+  it("measures a miss when the cut robots.txt list still filled the probe limit", async () => {
+    mockHttpGet.mockResolvedValue(make404());
+    mockHttpGetBytes.mockResolvedValue(make404());
+    const robots = ["https://example.com/a.xml", "https://example.com/b.xml", "https://example.com/c.xml"];
+    expect((await checkSitemap("https://example.com", robots, undefined, true)).check).toMatchObject({
+      status: "fail", detail: "No XML sitemap found", data: { measured: true } });
+  });
+
+  it("still reports a sitemap found from a cut robots.txt list", async () => {
+    mockHttpGet.mockImplementation(async url => url.endsWith("/a.xml")
+      ? makeSuccess(makeSitemap(["https://example.com/docs"]), { url }) : make404());
+    mockHttpGetBytes.mockResolvedValue(make404());
+    expect((await checkSitemap("https://example.com", ["https://example.com/a.xml"], undefined, true)).check).toMatchObject({
+      status: "pass", data: { totalUrls: 1, sitemapPaths: ["/a.xml"] } });
+  });
+
+  it("grades an empty list from a robots.txt that was cut or not read as it grades a cut list", async () => {
+    mockHttpGet.mockResolvedValue(make404());
+    mockHttpGetBytes.mockResolvedValue(make404());
+    expect((await checkSitemap("https://example.com", [], undefined, true)).check).toMatchObject({
+      status: "error", detail: "Sitemap discovery incomplete", data: { measured: false } });
+    mockHttpGet.mockImplementation(async url => url.endsWith("/sitemap.xml")
+      ? makeSuccess(makeSitemap(["https://example.com/docs"]), { url }) : make404());
+    expect((await checkSitemap("https://example.com", [], undefined, true)).check).toMatchObject({
+      status: "pass", data: { totalUrls: 1, sitemapPaths: ["/sitemap.xml"] } });
+  });
+
   it("reads namespaced locations, character references and CDATA in gzip bytes at a plain XML URL", async () => {
     const xml = `<sm:urlset><sm:url><sm:loc><![CDATA[https://example.com/docs?x=1&y=2]]></sm:loc></sm:url>
       <!-- <sm:loc>https://example.com/ignored</sm:loc> --><sm:url><sm:loc>https://example.com/a&#x2f;b&amp;c</sm:loc></sm:url></sm:urlset>`;
@@ -281,6 +330,50 @@ describe("checkSitemap", () => {
     expect(result.apiRelevantUrls).toContain("https://example.com/graphql");
     expect(result.apiRelevantUrls).not.toContain("https://example.com/page1");
     expect(result.check.detail).toContain("3 API-relevant");
+    expect(result.check.data).toMatchObject({ apiRelevantUrls: result.apiRelevantUrls, apiRelevantUrlsTotal: 3 });
+    expect(result.check.data).not.toHaveProperty("apiRelevantUrlsTruncated");
+  });
+
+  it("reports a bounded sample of API-relevant URLs but feeds every one to OpenAPI discovery", async () => {
+    const long = `https://example.com/api/v1/${"b".repeat(2048)}`;
+    const urls = [long, ...Array.from({ length: 999 }, (_, i) => `https://example.com/api/v1/${i}/${"a".repeat(1200)}`)];
+    mockHttpGet.mockResolvedValue(make404());
+    mockHttpGetBytes.mockResolvedValue(makeBytesSuccess(gzipSync(Buffer.from(makeSitemap(urls), "utf-8"))));
+
+    const result = await checkSitemap("https://example.com", []);
+    expect(result.check.status).toBe("pass");
+    expect(result.check.detail).toContain("1000 API-relevant");
+    expect(result.apiRelevantUrls).toEqual(urls);
+    const reported = result.check.data?.apiRelevantUrls as string[];
+    expect(reported).toEqual(urls.slice(1, 21));
+    expect(result.check.data).toMatchObject({ apiRelevantUrlsTotal: 1000, apiRelevantUrlsTruncated: true });
+    expect(fitsBridgeOutput({ checks: [result.check] }, 2 * 1024 * 1024, false)).toBe(true);
+  });
+
+  const apiUrlOfLength = (length: number) => {
+    const prefix = "https://example.com/api/v1/";
+    return prefix + "a".repeat(length - prefix.length);
+  };
+  const shortApiUrls = (count: number) => Array.from({ length: count }, (_, i) => `https://example.com/api/v1/${i}`);
+
+  it.each([
+    ["one URL of exactly 2048 characters", [apiUrlOfLength(2048)], [apiUrlOfLength(2048)], false],
+    ["one URL of 2049 characters", [apiUrlOfLength(2049)], [], true],
+    ["exactly 20 short URLs", shortApiUrls(20), shortApiUrls(20), false],
+    ["21 short URLs", shortApiUrls(21), shortApiUrls(20), true],
+    ["a 2049-character URL among 20", [apiUrlOfLength(2049), ...shortApiUrls(19)], shortApiUrls(19), true],
+  ])("samples API-relevant URLs at the bounds: %s", async (_name, urls, reported, truncated) => {
+    expect(apiUrlOfLength(2048)).toHaveLength(2048);
+    mockHttpGet.mockResolvedValue(make404());
+    mockHttpGetBytes.mockResolvedValue(make404());
+    mockHttpGet.mockResolvedValueOnce(makeSuccess(makeSitemap(urls)));
+
+    const result = await checkSitemap("https://example.com", []);
+    expect(result.apiRelevantUrls).toEqual(urls);
+    expect(result.check.data?.apiRelevantUrls).toEqual(reported);
+    expect(result.check.data?.apiRelevantUrlsTotal).toBe(urls.length);
+    if (truncated) expect(result.check.data?.apiRelevantUrlsTruncated).toBe(true);
+    else expect(result.check.data).not.toHaveProperty("apiRelevantUrlsTruncated");
   });
 
   it("follows sitemap index to child sitemaps", async () => {
@@ -341,6 +434,59 @@ describe("checkSitemap", () => {
 
     const result = await checkSitemap("https://example.com", []);
     expect(result.urls).toEqual(["https://example.com/page1"]);
+  });
+
+  describe("canonical twin of the scan origin", () => {
+    const scanWith = async (baseUrl: string, locs: string[], robots: string[] = []) => {
+      mockHttpGet.mockResolvedValue(make404());
+      mockHttpGetBytes.mockResolvedValue(make404());
+      mockHttpGet.mockResolvedValueOnce(makeSuccess(makeSitemap(locs)));
+      return checkSitemap(baseUrl, robots);
+    };
+
+    it("accepts www locs on an apex scan that redirects to www", async () => {
+      const result = await scanWith("https://example.com", ["https://www.example.com/docs", "https://www.example.com/api/v1/users"]);
+      expect(result.check.status).toBe("pass");
+      expect(result.urls).toEqual(["https://www.example.com/docs", "https://www.example.com/api/v1/users"]);
+      expect(result.apiRelevantUrls).toEqual(["https://www.example.com/api/v1/users"]);
+      expect(result.check.data).toMatchObject({ ignoredCrossOrigin: 0 });
+    });
+
+    it("accepts apex locs on a www scan", async () => {
+      expect((await scanWith("https://www.example.com", ["https://example.com/docs"])).urls).toEqual(["https://example.com/docs"]);
+    });
+
+    it("accepts https locs on an http scan", async () => {
+      expect((await scanWith("http://example.com", ["https://example.com/docs"])).urls).toEqual(["https://example.com/docs"]);
+    });
+
+    it("keeps rejecting http locs on an https scan and unrelated hosts", async () => {
+      const result = await scanWith("https://example.com", ["http://example.com/a", "http://www.example.com/b",
+        "https://api.example.com/c", "https://www.evil.com/d"]);
+      expect(result.urls).toEqual([]);
+      expect(result.check.data).toMatchObject({ ignoredCrossOrigin: 4 });
+    });
+
+    it("probes a robots.txt sitemap on the www twin but not on another host", async () => {
+      mockHttpGet.mockResolvedValue(make404());
+      mockHttpGetBytes.mockResolvedValue(make404());
+      await checkSitemap("https://example.com", ["https://www.example.com/map.xml", "https://cdn.example.com/map.xml"]);
+      const urls = mockHttpGet.mock.calls.map((c) => c[0]);
+      expect(urls).toContain("https://www.example.com/map.xml");
+      expect(urls).not.toContain("https://cdn.example.com/map.xml");
+    });
+
+    it("reads a sitemap once when the apex probe redirects to the www sitemap robots.txt names", async () => {
+      const canonical = "https://www.example.com/sitemap.xml";
+      const body = makeSitemap(["https://www.example.com/a", "https://evil.test/b"]);
+      mockHttpGet.mockImplementation(async (url) => url === "https://example.com/sitemap.xml"
+        ? makeSuccess(body, { url: canonical, redirects: [url] })
+        : url === canonical ? makeSuccess(body, { url: canonical }) : make404());
+      mockHttpGetBytes.mockResolvedValue(make404());
+      const result = await checkSitemap("https://example.com", [canonical]);
+      expect(result.urls).toEqual(["https://www.example.com/a"]);
+      expect(result.check.data).toMatchObject({ sitemapPaths: ["/sitemap.xml"], ignoredCrossOrigin: 1 });
+    });
   });
 
   it("ignores non-XML responses", async () => {

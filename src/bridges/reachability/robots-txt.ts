@@ -79,6 +79,9 @@ export async function checkRobotsTxt(
     return observation({ id, label, status: "partial", detail: `robots.txt at ${domain} exists but has no rules` }, inventory, parsed);
   }
 
+  // A clipped URL names a different sitemap, so an over-long one is counted but not stored.
+  const sitemaps = parsed.sitemaps.filter(href => href.length <= 2048).slice(0, 32);
   return observation({ id, label, status: "pass", detail: `robots.txt at ${domain} found with ${parsed.ruleCount} rules`,
-    data: { ruleCount: parsed.ruleCount, sitemaps: parsed.sitemaps } }, inventory, parsed);
+    data: { ruleCount: parsed.ruleCount, sitemaps, sitemapsTotal: parsed.sitemapsTotal,
+      ...(sitemaps.length < parsed.sitemapsTotal && { sitemapsTruncated: true }) } }, inventory, parsed);
 }
