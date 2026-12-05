@@ -3,6 +3,17 @@ dist/
 *.tsbuildinfo
 .DS_Store
 
+# Local credentials and key material
+.env
+.env.*
+.npmrc
+.aws/
+.ssh/
+*.key
+*.pem
+*.p12
+*.pfx
+
 # Internal planning docs — never commit publicly
 .planning/
 docs/superpowers/
@@ -14,6 +25,12 @@ CLAUDE.md
 /fixtures/
 /results*/
 /candidate*.json
+/base.json
+/baseline.json
+/diff.json
+/milieu-report.json
+/demo.json
+/broken-api.json
 /measurements.json
 /coverage/
 /docs/milieu-engineering-handoff.md
