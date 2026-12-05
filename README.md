@@ -1,5 +1,10 @@
 # milieu-cli
 
+[![Total npm downloads](https://img.shields.io/badge/dynamic/xml.svg?url=https%3A%2F%2Fnpminsights.vercel.app%2Fpackage%2Fmilieu-cli&query=%2F%2Fh3%5B.%3D%22All-time+downloads%22%5D%2Ffollowing-sibling%3A%3Ap%5B1%5D%2Ftext%28%29&label=total+npm+downloads&color=blue)](https://npminsights.vercel.app/package/milieu-cli)
+[![Stable npm version](https://img.shields.io/npm/v/milieu-cli/latest?label=npm+stable)](https://www.npmjs.com/package/milieu-cli?activeTab=versions)
+[![License](https://img.shields.io/github/license/simplyarun/milieu-cli)](LICENSE)
+[![CI status on main](https://github.com/simplyarun/milieu-cli/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/simplyarun/milieu-cli/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush)
+
 The API is the new product UI. Your customers are no longer just humans. They're AI agents, LLM pipelines, and automated workflows. These customers don't browse your marketing site or read your docs the way people do. They parse your machine-readable signals, probe your endpoints, and decide in milliseconds whether your product is usable.
 
 As an industry, we've spent decades perfecting UI & UX design for humans. Now we need the same rigor for the interface AI agents actually see: your product's **milieu**.
