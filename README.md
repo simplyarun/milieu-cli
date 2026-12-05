@@ -32,15 +32,25 @@ You'll get a scored report showing what agents can discover about your product. 
 
 ## Journeys
 
-After installing the [0.4 candidate](#install), try an API Journey offline. The demo needs no provider credentials. Run this in a directory where you want to save the two JSON files.
+**Can an agent follow your quickstart and retrieve its first catalog item?** A Journey tests a task like this against your docs and API. You define what success looks like. Milieu records the pages and responses the agent used and shows which checks passed or failed.
+
+**Try the demo.** [Install the 0.4 candidate](#install), then run this command. It uses a scripted agent and sample responses entirely offline.
 
 ```sh
-npx --no-install milieu journey demo --json > demo.json
-node -e 'const demo = require("./demo.json"); const run = demo.runs.find(r => r.caseKind === "api_read" && r.target.name === "broken"); require("node:fs").writeFileSync("broken-api.json", JSON.stringify(run))'
-npx --no-install milieu journey inspect broken-api.json --verbose
+npx --no-install milieu journey demo
 ```
 
-Look for `items-array fail` and `Direct API control: fail`. The broken catalog returned HTTP 200 but omitted the expected array. To see a documentation-only failure, select the `docs-missing` target in the extraction command and inspect it again. The actor fails `api.docs_excerpt` while the direct API control passes.
+Look for `catalog-quickstart / docs-missing`. The guide is missing the `GET /v1/items` instruction, so the documentation check fails. Milieu also calls the endpoint directly and reports `Direct API control: pass`. The API still works. Restoring the instruction fixes the quickstart.
+
+**Try it on your own product**
+
+1. Create a case with `npx --no-install milieu journey init catalog.json --kind api_read`.
+2. Edit `catalog.json`. Write the task in `prompt`. Point `targets.baseline` and `startPath` at your public test deployment and its starting page. Set the permitted paths in `scope` and the expected result in `expect`. Use synthetic data.
+3. With [Ollama set up](docs/journeys.md#run-with-a-model), replace `YOUR_MODEL` with an installed model name and run the case. Rerun it after a docs or API change to see whether the task still passes.
+
+```sh
+npx --no-install milieu journey run catalog.json --target baseline --provider ollama --model YOUR_MODEL
+```
 
 | Journey command | Purpose and options |
 | --- | --- |
