@@ -39,13 +39,13 @@ You'll get a scored report showing what agents can discover about your product. 
 
 **Can an agent follow your quickstart and retrieve its first catalog item?** A Journey tests a task like this against your docs and API. You define what success looks like. Milieu records the pages and responses the agent used and shows which checks passed or failed.
 
-**Try the demo.** The first invocation can download the CLI from npm. The demo itself uses a scripted agent and sample responses offline.
+**Try the demo.** Run a scripted agent through a sample quickstart.
 
 ```sh
 npx milieu-cli journey demo
 ```
 
-Look for `catalog-quickstart / docs-missing`. The guide is missing the `GET /v1/items` instruction, so the documentation check fails. Milieu also calls the endpoint directly and reports `Direct API control: pass`. The API still works. Restoring the instruction fixes the quickstart.
+`npx` fetches Milieu if needed. The demo then runs offline. Look for `catalog-quickstart / docs-missing`. The agent gets stuck because the guide omits `GET /v1/items`. The line `Direct API control: pass` tells you the endpoint works. Adding the missing instruction fixes the guide.
 
 **Try it on your own product**
 
@@ -142,10 +142,9 @@ For a one-off run, use `npx milieu-cli` as in the quick start. To use the same v
 
 ```sh
 npm install --save-dev --save-exact milieu-cli@0.4.0
-npx --no-install milieu --version
 ```
 
-This prints `0.4.0`. Commit the package manifest and lockfile, then run `npm ci` in CI. For a global install, use `npm install -g milieu-cli`. Both `milieu` and `milieu-cli` work as commands after installation.
+After installation, `npx milieu-cli` uses the project’s copy. Commit the package manifest and lockfile, then run `npm ci` in CI. For a global install, use `npm install -g milieu-cli`. Both `milieu` and `milieu-cli` work as commands after installation.
 
 ## CI/CD integration
 
@@ -153,7 +152,7 @@ After installing Milieu in your project, set `ORIGIN` to your public site and ch
 
 ```bash
 ORIGIN=https://your-site.example
-npx --no-install milieu scan "$ORIGIN" --json --threshold 70 --require-complete > milieu-report.json
+./node_modules/.bin/milieu scan "$ORIGIN" --json --threshold 70 --require-complete > milieu-report.json
 ```
 
 Add `--require-complete` to fail the job if a scan exhausts its request budget, skips a bridge, or returns a check with status `error`. A `partial` check alone does not trigger this flag. A scan exits with code 1 on an input or scan error, an unmet score threshold, or an unmet completeness requirement. A fatal reachability failure such as DNS or TLS failure also exits 1, as does a scan in which Reachability was not evaluated. JSON output retains the report for these outcomes and for unmet requirements. Individual link observations can have incomplete coverage even when this flag passes. For decisions about published routes, inspect the Separation findings and their coverage in the diff.
@@ -180,10 +179,10 @@ For a before-and-after check, run the first command before deploying your change
 
 ```sh
 ORIGIN=https://your-site.example
-npx --no-install milieu scan "$ORIGIN" --json > base.json
+npx milieu-cli scan "$ORIGIN" --json > base.json
 # Deploy the change to the same origin before continuing.
-npx --no-install milieu scan "$ORIGIN" --json > candidate.json
-npx --no-install milieu diff base.json candidate.json --json > diff.json
+npx milieu-cli scan "$ORIGIN" --json > candidate.json
+npx milieu-cli diff base.json candidate.json --json > diff.json
 ```
 
 Findings are grouped by bridge. Where the scanner observed the same protected operation on both runs, Context compares individual authentication signals, including changes that leave the grade at `partial`. Separation reports changes in documentation links and successful fetches as inventory. Its URL evidence keeps the origin and case-sensitive path and omits user information, queries, and fragments. A linked URL may be on a different host and may never have been fetched.

@@ -9,7 +9,7 @@ Install Milieu in your project with `npm install --save-dev --save-exact milieu-
 ```sh
 node -e "const fs=require('node:fs'),cp=require('node:child_process');fs.writeFileSync('demo.json',cp.execFileSync(process.execPath,['node_modules/milieu-cli/dist/cli/index.js','journey','demo','--json']))"
 node -e "const fs=require('node:fs');const d=JSON.parse(fs.readFileSync('demo.json','utf8').replace(/^\uFEFF/,''));const r=d.runs.find(r=>r.caseKind==='api_read'&&r.target.name==='broken');fs.writeFileSync('broken.json',JSON.stringify(r))"
-npx --no-install milieu journey inspect broken.json --verbose
+npx milieu-cli journey inspect broken.json --verbose
 ```
 
 The `items-array` assertion shows the expected array, the missing observed value and the API event that supplied that evidence. The direct control shows its own evidence. In the `docs-missing` run, `api.docs_excerpt` fails and the control passes. A model that exhausts its one correction records `INVALID_DECISION`; inspect its final error event for the recorded reason. An inconclusive outcome means the available observations could not settle the assertion.
@@ -80,4 +80,4 @@ Cairn Ledger is a fictional product. Its sample workspace, persistent account an
 | Persistent account claim | Workspace owner | [Case](examples/onboarding/account-claim.json) and [claim page](examples/onboarding/pages/account-claim.html) |
 | Production activation | Identity review | [Case](examples/onboarding/production-activation.json) and [production page](examples/onboarding/pages/production-activation.html) |
 
-Try `npx --no-install milieu journey validate node_modules/milieu-cli/docs/examples/onboarding/account-claim.json` after installation. In the scripted verification, an actor citing the complete claim page passes with “Workspace owner.” Removing the claim sentence makes the passage assertion fail. Citing the production page leaves the required claim-page citation missing. These cases measure what the documentation says. Credential issuance, time to onboard and account activation require separate observations.
+Try `npx milieu-cli journey validate node_modules/milieu-cli/docs/examples/onboarding/account-claim.json` after installation. In the scripted verification, an actor citing the complete claim page passes with “Workspace owner.” Removing the claim sentence makes the passage assertion fail. Citing the production page leaves the required claim-page citation missing. These cases measure what the documentation says. Credential issuance, time to onboard and account activation require separate observations.
