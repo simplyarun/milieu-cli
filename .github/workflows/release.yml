@@ -58,7 +58,7 @@ jobs:
         run: |
           tag=latest
           if [[ "$REQUESTED_VERSION" == *-* ]]; then tag=next; fi
-          tarball="candidate/milieu-cli-$REQUESTED_VERSION.tgz"
+          tarball="./candidate/milieu-cli-$REQUESTED_VERSION.tgz"
           [[ "$QUALIFIED_SHA256" =~ ^[0-9a-f]{64}$ && "$QUALIFIED_SHA256" == "$TESTED_SHA256" ]] || { echo "Qualified and CI package digests differ." >&2; exit 1; }
           printf '%s  %s\n' "$TESTED_SHA256" "$tarball" | sha256sum --check --strict
           npm publish "$tarball" --access public --ignore-scripts --provenance --tag "$tag"
