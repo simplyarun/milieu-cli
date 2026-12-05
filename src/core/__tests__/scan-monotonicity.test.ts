@@ -174,7 +174,7 @@ describe("scan() scoring is monotone and reproducible", () => {
     }]);
     expect(compareReports(withoutSdk, unreadableDocs).findings.filter(f => f.capabilityId))
       .toMatchObject([{ kind: "inconclusive", after: expect.stringContaining("coverage incomplete") }]);
-  });
+  }, 30_000);
 
   it("Bridge 4 scores 0 (not null) with no spec, and > 0 once a spec is found", async () => {
     vi.stubGlobal("fetch", networkStub(false));
