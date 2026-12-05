@@ -42,7 +42,7 @@ jobs:
           MODEL: ${{ inputs.provider == 'ollama' && vars.JOURNEY_OLLAMA_MODEL || vars.JOURNEY_OPENAI_MODEL }}
           OPENAI_API_KEY: ${{ inputs.provider == 'openai' && secrets.OPENAI_API_KEY || '' }}
         run: node scripts/qualify-journeys.ts consumer/node_modules/milieu-cli/dist/cli/index.js fixtures results "$PROVIDER" "$MODEL"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: qualification-${{ inputs.provider }}
