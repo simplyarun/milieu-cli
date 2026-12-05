@@ -1,6 +1,18 @@
 # milieu-cli
 
-Milieu checks whether agents can discover your documentation and APIs. The 0.4 candidate adds `milieu diff` to compare scans and `milieu journey` to test whether an agent can complete a specific task.
+The API is the new product UI. Your customers are no longer just humans. They're AI agents, LLM pipelines, and automated workflows. These customers don't browse your marketing site or read your docs the way people do. They parse your machine-readable signals, probe your endpoints, and decide in milliseconds whether your product is usable.
+
+As an industry, we've spent decades perfecting UI & UX design for humans. Now we need the same rigor for the interface AI agents actually see: your product's **milieu**.
+
+## Quick start
+
+Use Node.js 22.19.0 or newer. Replace the example URL with your own public site.
+
+```sh
+npx milieu-cli scan https://your-site.example
+```
+
+You'll get a scored report showing what agents can discover about your product. Add `--verbose` to see the individual checks. No API key is required.
 
 ## Table of contents
 
@@ -18,29 +30,9 @@ Milieu checks whether agents can discover your documentation and APIs. The 0.4 c
 - [Requirements](#requirements)
 - [License](#license)
 
-## Quick start
-
-Use Node.js 22.19.0 or newer. In a POSIX shell, set `ORIGIN` to a public site you own or have permission to scan. The stable scanner needs no API key. It scans the origin (scheme, hostname and port), even if the supplied URL includes a path.
-
-```sh
-ORIGIN=https://your-site.example
-npx --yes milieu-cli@0.3.2 scan "$ORIGIN" --verbose
-```
-
-Read the failed checks in the verbose report to see which signals an agent could find and what was missing. Use the 0.4 candidate for comparisons, completeness checks and Journeys.
-
-**Install the 0.4 candidate.** Check the published channels with `npm view milieu-cli dist-tags --json`. Once `next` lists `0.4.0-rc.10`, run these commands in your project. Pinning the version keeps both scans comparable.
-
-```sh
-npm install --save-dev --save-exact milieu-cli@0.4.0-rc.10
-npx --no-install milieu --version
-```
-
-Before publication, use the source-install instructions under [Install](#install). Both paths install the same command names. The candidate examples below use the project-local `milieu` executable.
-
 ## Journeys
 
-Try an API Journey offline with the installed candidate. The demo needs no provider credentials. Run this in a directory where you want to save the two JSON files.
+After installing the [0.4 candidate](#install), try an API Journey offline. The demo needs no provider credentials. Run this in a directory where you want to save the two JSON files.
 
 ```sh
 npx --no-install milieu journey demo --json > demo.json
@@ -139,6 +131,12 @@ milieu scan https://your-site.example         # installed alias
 
 Both `milieu` and `milieu-cli` work after global install. The unversioned npm commands use the `latest` channel.
 
+**Install the 0.4 candidate from npm.** For `diff`, Journeys, and CI completeness checks, use the candidate. Once `npm view milieu-cli dist-tags` lists RC10 under `next`, pin it in your project.
+
+```sh
+npm install --save-dev --save-exact milieu-cli@0.4.0-rc.10
+```
+
 **Install RC10 from GitHub.** From an empty directory, build the package at the current head of PR #15, then install its tarball in a scratch project. `npm pack` runs the production build.
 
 ```sh
@@ -158,9 +156,10 @@ The version should print `0.4.0-rc.10`. If you already have the candidate checko
 
 ## CI/CD integration
 
-Use the 0.4 candidate to capture a report and enforce a minimum score. Set `ORIGIN` as in the quick start. Choose the threshold appropriate for your product.
+Use the 0.4 candidate to capture a report and enforce a minimum score. Set `ORIGIN` to your public site and choose a threshold for your product.
 
 ```bash
+ORIGIN=https://your-site.example
 npx --no-install milieu scan "$ORIGIN" --json --threshold 70 --require-complete > milieu-report.json
 ```
 
@@ -187,6 +186,7 @@ Save a scan from each revision using the same Milieu version. The comparison rea
 For a before-and-after check, run the first command before deploying your change. Run the remaining commands after deploying it to the same origin. Keep the same installed CLI and scan options.
 
 ```sh
+ORIGIN=https://your-site.example
 npx --no-install milieu scan "$ORIGIN" --json > base.json
 # Deploy the change to the same origin before continuing.
 npx --no-install milieu scan "$ORIGIN" --json > candidate.json
