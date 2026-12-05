@@ -1,5 +1,6 @@
 import type { ScanResult } from "../core/types.js";
 import { green, yellow, red, bold, dim } from "./colors.js";
+import { asciiTerminal } from "./symbols.js";
 import { formatBridge } from "./format-bridge.js";
 import { formatVerboseChecks } from "./format-verbose.js";
 import { terminalText } from "./terminal-text.js";
@@ -42,7 +43,7 @@ export function formatScanOutput(
 
   // Bridges
   for (const bridge of result.bridges) {
-    lines.push(formatBridge(bridge, verbose));
+    lines.push(formatBridge(bridge));
     if (verbose && bridge.checks.length > 0) {
       lines.push(formatVerboseChecks(bridge.checks, explainAll));
     }
@@ -52,11 +53,13 @@ export function formatScanOutput(
 
   // Overall score (colored by score label)
   const colorize = scoreColorFn(result.overallScoreLabel);
-  const scoreLine = `Overall Score: ${colorize(String(result.overallScore))} (${result.overallScoreLabel})`;
+  const scoredBridges = result.bridges.filter(b => b.id !== 3);
+  const scoredCount = scoredBridges.filter(b => b.score !== null).length;
+  const scoreLine = `Overall Score: ${colorize(String(result.overallScore))} (${result.overallScoreLabel}) · ${scoredCount} of ${scoredBridges.length} bridges scored`;
   lines.push(bold(scoreLine));
 
   if (result.incomplete) {
-    lines.push(yellow("⚠ Scan incomplete: request budget exhausted — some checks were skipped, not failed. Raise --max-requests to cover the full scan."));
+    lines.push(yellow((asciiTerminal() ? "! " : "⚠ ") + "Scan incomplete: request budget exhausted — some checks were skipped, not failed. Raise --max-requests to cover the full scan."));
   }
 
   // Total time

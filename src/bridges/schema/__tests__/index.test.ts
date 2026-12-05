@@ -1,4 +1,6 @@
 import { describe, it, expect } from "vitest";
+import type { ParsedOpenApiSpec } from "../oas-types.js";
+import { SchemaWorkBudget } from "../schema-sources.js";
 import { runSchemaBridge } from "../index.js";
 import type { ScanContext } from "../../../core/types.js";
 
@@ -6,7 +8,7 @@ function makeCtx(openApiSpec?: unknown): ScanContext {
   return {
     url: "https://example.com", domain: "example.com", baseUrl: "https://example.com",
     options: { timeout: 5000 },
-    shared: { openApiDetected: openApiSpec != null, openApiSpec: openApiSpec ?? null },
+    shared: { openApiDetected: openApiSpec != null, openApiSpec: openApiSpec as ParsedOpenApiSpec ?? null },
   };
 }
 
@@ -38,6 +40,13 @@ const FULL_SPEC = {
 };
 
 describe("runSchemaBridge", () => {
+  it("withholds the entire score when shared schema inspection exhausts its budget", async () => {
+    const limited = await runSchemaBridge(makeCtx(FULL_SPEC), new SchemaWorkBudget(12));
+    expect(limited).toMatchObject({ status: "not_evaluated", score: null, checks: [], message: "OpenAPI inspection exceeded its work limit" });
+    const fresh = await runSchemaBridge(makeCtx(FULL_SPEC));
+    expect(fresh.status).toBe("evaluated");
+  });
+
   it("returns BridgeResult with id 4, name Schema, status evaluated", async () => {
     const result = await runSchemaBridge(makeCtx(FULL_SPEC));
     expect(result.id).toBe(4);

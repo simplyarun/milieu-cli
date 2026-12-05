@@ -42,7 +42,27 @@ describe("formatBridge", () => {
     expect(output).toContain("(1450ms)");
   });
 
-  it("formats a detection bridge with signal count", () => {
+  it("derives the measured count from the checks, excluding policy skips and ignoring a stored value", () => {
+    const bridge: BridgeResult = {
+      id: 1,
+      name: "Reachability",
+      status: "evaluated",
+      score: 100,
+      scoreLabel: "pass",
+      checks: [
+        { id: "https", label: "HTTPS available", status: "pass" },
+        { id: "http_status", label: "HTTP status", status: "error" },
+        { id: "crawler_policy_gptbot", label: "GPTBot", status: "error", data: { policy: "skip" } },
+      ],
+      durationMs: 20,
+    };
+    expect(stripAnsi(formatBridge(bridge))).toContain("100  (20ms) · 1 of 2 checks measured");
+    expect(stripAnsi(formatBridge({ ...bridge, measurement: { measured: 2, eligible: 2 } }))).toBe(stripAnsi(formatBridge(bridge)));
+    expect(stripAnsi(formatBridge({ ...bridge, checks: bridge.checks.slice(0, 1), measurement: { measured: 1, eligible: 1 } })))
+      .not.toContain("checks measured");
+  });
+
+  it("shows the Separation evidence summary", () => {
     const bridge: BridgeResult = {
       id: 3,
       name: "Separation",
@@ -51,15 +71,19 @@ describe("formatBridge", () => {
       scoreLabel: null,
       checks: [
         { id: "api_presence", label: "API presence", status: "pass" },
-        { id: "dev_docs", label: "Developer docs", status: "pass" },
-        { id: "sdk_refs", label: "SDK references", status: "pass" },
-        { id: "webhooks", label: "Webhook support", status: "fail" },
+        { id: "developer_docs", label: "Developer docs", status: "pass" },
+        { id: "sdk_references", label: "SDK references", status: "pass" },
+        { id: "webhook_support", label: "Webhook support", status: "fail" },
       ],
+      message: "API described in OpenAPI · Developer docs linked and fetched · SDK/package reference found",
       durationMs: 320,
     };
     const output = stripAnsi(formatBridge(bridge, false));
     expect(output).toContain("Separation: Does my product surface expose API infrastructure?");
-    expect(output).toContain("3 of 4 signals detected");
+    expect(output).toContain(bridge.message!);
+    expect(output).not.toContain("signals detected");
+    bridge.checks[0].status = "error";
+    expect(formatBridge(bridge)).toContain("3 of 4 checks measured");
     expect(output).toContain("(320ms)");
   });
 

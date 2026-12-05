@@ -6,62 +6,33 @@ export type ExplanationEntry =
   | Partial<Record<CheckStatus | "default", string>>;
 
 /** Static explanations for why each check matters for AI agent readiness */
-export const CHECK_EXPLANATIONS: Record<string, ExplanationEntry> = {
+const explanations: Record<string, ExplanationEntry> = {
   // Bridge 1: Reachability
   https_available:
     "HTTPS is required for secure communication. AI agents refuse to interact with insecure endpoints.",
   http_status: {
     pass: "Your product surface returns a clean 200 response — agents can reach your content without issues.",
     fail: "Agents can't reach your content. Non-200 responses block automated workflows entirely.",
-    partial: "Redirects add latency and may break automated agent workflows.",
+    partial: "Agents may not receive all of your content: the response was a redirect, a partial body, or too large to inspect.",
     default: "A non-200 status means agents can't reliably reach your content.",
   },
   robots_txt: {
-    pass: "Your robots.txt gives AI agents clear crawling guidance.",
-    fail: "Without robots.txt, AI agents have no guidance on what they can access — most default to cautious behavior and skip your product surface. Note: robots.txt is per-origin (RFC 9309), so a parent domain's robots.txt does not apply to subdomains.",
-    partial: "Your robots.txt exists but may not provide clear guidance to AI agents. Note: robots.txt is per-origin (RFC 9309) — only the scanned domain's robots.txt is evaluated.",
-    default: "robots.txt tells AI agents what they're allowed to crawl on your product surface.",
+    pass: "This origin publishes crawling instructions in robots.txt.",
+    fail: "The response at /robots.txt did not contain a usable robots file. Check what this origin serves to crawlers.",
+    partial: "Crawlers may access an origin whose /robots.txt returns a 4xx or contains no rules. A readable file can specify different rules for individual crawlers.",
+    default: "Crawlers consult the robots.txt file on each origin for its crawling policy.",
   },
-  crawler_policy_gptbot: {
-    pass: "GPTBot can access your content — it will be available to ChatGPT and OpenAI's APIs.",
-    fail: "Blocking GPTBot prevents your content from being used by ChatGPT and OpenAI's APIs.",
-    partial: "GPTBot has restricted access — some of your content may not reach ChatGPT and OpenAI's APIs.",
-    default: "GPTBot is OpenAI's crawler. Its policy determines your visibility in the OpenAI ecosystem.",
-  },
-  crawler_policy_claudebot: {
-    pass: "ClaudeBot can access your content — it will be available to Claude.",
-    fail: "Blocking ClaudeBot prevents your content from being accessible to Claude.",
-    partial: "ClaudeBot has restricted access — some of your content may not be accessible to Claude.",
-    default: "ClaudeBot is Anthropic's crawler. Its policy determines your visibility to Claude.",
-  },
-  crawler_policy_ccbot: {
-    pass: "CCBot can access your content — it will be included in the Common Crawl open dataset used to train AI models.",
-    fail: "Blocking CCBot removes your content from the largest open web dataset used to train AI models.",
-    partial: "CCBot has restricted access — some of your content may be excluded from AI training datasets.",
-    default: "CCBot is Common Crawl's bot. Its policy affects whether your content appears in AI training data.",
-  },
-  crawler_policy_googlebot: {
-    pass: "Googlebot can access your content — it will appear in Google Search and Gemini.",
-    fail: "Blocking Googlebot removes your content from Google Search results and Gemini.",
-    partial: "Googlebot has restricted access — some of your content may not appear in Google Search or Gemini.",
-    default: "Googlebot powers Google Search and AI features. Its policy determines your Google visibility.",
-  },
-  crawler_policy_bingbot: {
-    pass: "Bingbot can access your content — it will appear in Bing Search and Microsoft Copilot.",
-    fail: "Blocking Bingbot removes your content from Bing Search and Microsoft Copilot.",
-    partial: "Bingbot has restricted access — some of your content may not appear in Bing or Copilot.",
-    default: "Bingbot powers Bing Search and Microsoft Copilot. Its policy determines your Microsoft AI visibility.",
-  },
-  crawler_policy_perplexitybot: {
-    pass: "PerplexityBot can access your content — it will appear in Perplexity AI search answers.",
-    fail: "Blocking PerplexityBot prevents your content from appearing in AI-powered search answers.",
-    partial: "PerplexityBot has restricted access — some of your content may not appear in Perplexity answers.",
-    default: "PerplexityBot powers Perplexity AI search. Its policy affects your visibility in AI search.",
-  },
-  meta_robots:
-    "Meta robots tags can override robots.txt — preventing AI agents from indexing or following links even when crawling is allowed.",
-  x_robots_tag:
-    "X-Robots-Tag headers apply indexing restrictions at the server level, affecting all AI agents regardless of page content.",
+  crawler_policy_gptbot: "GPTBot collects content that may be used to improve OpenAI models. ChatGPT search and user-initiated retrieval use separate agents.",
+  crawler_policy_claudebot: "ClaudeBot gathers material for model development. Claude search and user-requested reads use separate agents.",
+  crawler_policy_ccbot: "CCBot collects pages for the Common Crawl dataset. Its robots rules govern which pages it may crawl.",
+  crawler_policy_google_extended: "Google-Extended controls use of crawled content for Gemini training and grounding in certain Google products.",
+  crawler_policy_applebot_extended: "Applebot-Extended controls use of crawled content for training Apple foundation models.",
+  crawler_policy_perplexitybot: "PerplexityBot crawls for search. Robots rules can restrict which pages it may retrieve.",
+  // Keep archived report IDs recognizable in offline comparisons.
+  crawler_policy_googlebot: "Googlebot crawls for Google Search.",
+  crawler_policy_bingbot: "Bingbot crawls for Bing Search.",
+  meta_robots: "Page-level robots directives tell supporting crawlers how to index a page or follow its links.",
+  x_robots_tag: "X-Robots-Tag delivers indexing and presentation directives with an HTTP response.",
 
   // Bridge 2: Standards
   markdown_negotiation: {
@@ -101,9 +72,9 @@ export const CHECK_EXPLANATIONS: Record<string, ExplanationEntry> = {
     default: "llms-full.txt provides comprehensive product content that gives AI agents deep context beyond the llms.txt summary.",
   },
   mcp_endpoint: {
-    pass: "Your MCP endpoint lets AI agents connect to your service as a tool — the emerging standard for AI-to-service integration.",
-    fail: "Without an MCP endpoint, AI agents can't integrate with your service as a tool provider.",
-    default: "MCP (Model Context Protocol) is the emerging standard for AI agents to connect with services as tools.",
+    pass: "A recognized MCP declaration advertises support. A client can use its connection instructions to verify protocol access.",
+    fail: "Inspect the declaration at /.well-known/mcp.json or publish a link to your supported MCP configuration.",
+    default: "This check reads a published declaration and records text references separately.",
   },
   json_ld: {
     pass: "Your JSON-LD lets AI agents extract structured entities, relationships, and attributes from your pages.",
@@ -125,23 +96,23 @@ export const CHECK_EXPLANATIONS: Record<string, ExplanationEntry> = {
 
   // Bridge 3: Separation
   api_presence: {
-    pass: "AI agents can see that your product has a programmatic interface — they'll attempt to integrate with it.",
-    fail: "Without API presence signals, AI agents treat your product surface as content-only — they won't attempt programmatic integration.",
+    pass: "The scan found evidence of an API. The Separation summary identifies the strongest observation.",
+    fail: "The checked sources gave an integrator no indication of an API.",
     default: "API presence signals tell AI agents your product has a programmatic interface, not just web pages.",
   },
   developer_docs: {
-    pass: "Your developer documentation gives AI agents the information they need to build integrations with your product.",
-    fail: "Without developer documentation, AI agents can't learn how to integrate with your product.",
+    pass: "The inventory identifies published documentation links and the pages verified at their destinations.",
+    fail: "The checked links and paths yielded no developer documentation.",
     default: "Developer documentation is where AI agents learn how to build integrations with your product.",
   },
   sdk_references: {
-    pass: "AI agents can see which languages your API supports and how to install the client libraries.",
-    fail: "Without SDK references, AI agents can't determine which languages you support or how to install your client libraries.",
+    pass: "A package registry reference or installation command gives an integrator a client library to investigate.",
+    fail: "The checked sources yielded no package registry references or installation commands.",
     default: "SDK and package references tell AI agents which languages your API supports and how to get started.",
   },
   webhook_support: {
-    pass: "AI agents can see your webhook support — they'll build reactive workflows that respond to your events in real-time.",
-    fail: "No webhook signals found in your OpenAPI spec, standards headers, or documentation — AI agents must poll your API for changes.",
+    pass: "The recorded signals identify where an integrator can look for event delivery support.",
+    fail: "The checked sources yielded no webhook evidence.",
     default: "Webhooks enable AI agents to receive real-time events instead of polling your API.",
   },
 
@@ -152,7 +123,7 @@ export const CHECK_EXPLANATIONS: Record<string, ExplanationEntry> = {
     default: "operationId is the machine-readable function name that AI agents use to call your API endpoints.",
   },
   schema_types_defined: {
-    pass: "All request/response schemas have type or $ref — agents can construct valid payloads.",
+    pass: "The inspected request and successful-response schemas declare their types.",
     fail: "Schemas lack type definitions — agents cannot determine the shape of data to send or expect.",
     default: "Typed schemas tell AI agents exactly what data structures your API accepts and returns.",
   },
@@ -214,6 +185,11 @@ export const CHECK_EXPLANATIONS: Record<string, ExplanationEntry> = {
   },
 };
 
+for (const entry of Object.values(explanations)) {
+  if (typeof entry === "object") Object.freeze(entry);
+}
+export const CHECK_EXPLANATIONS = Object.freeze(explanations);
+
 /**
  * Resolve the explanation for a check given its ID and status.
  * Falls back: status-specific → "default" key → plain string → undefined.
@@ -222,7 +198,7 @@ export function resolveExplanation(
   checkId: string,
   status: CheckStatus,
 ): string | undefined {
-  const entry = CHECK_EXPLANATIONS[checkId];
+  const entry = Object.hasOwn(CHECK_EXPLANATIONS, checkId) ? CHECK_EXPLANATIONS[checkId] : undefined;
   if (entry === undefined) return undefined;
   if (typeof entry === "string") return entry;
   return entry[status] ?? entry.default;

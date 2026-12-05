@@ -1,3 +1,7 @@
+import type { HttpSuccess, HttpResponse } from "../utils/http-types.js";
+export type { HttpErrorKind, HttpError, HttpSuccess, HttpFailure, HttpResponse } from "../utils/http-types.js";
+import type { ParsedOpenApiSpec } from "../bridges/schema/oas-types.js";
+
 // === Check Status ===
 
 /** Status of an individual check within a bridge */
@@ -31,29 +35,25 @@ export interface ContentSource {
 
 // === Bridge Types ===
 
-/** Bridge identifiers (1-5) */
-export type BridgeId = 1 | 2 | 3 | 4 | 5;
-
-/** Human-readable bridge names */
-export type BridgeName =
-  | "Reachability"
-  | "Standards"
-  | "Separation"
-  | "Schema"
-  | "Context";
+export const BRIDGES = {
+  1: { id: 1, name: "Reachability" },
+  2: { id: 2, name: "Standards" },
+  3: { id: 3, name: "Separation" },
+  4: { id: 4, name: "Schema" },
+  5: { id: 5, name: "Context" },
+} as const;
+export type BridgeId = keyof typeof BRIDGES;
+export type BridgeName = typeof BRIDGES[BridgeId]["name"];
+export const BRIDGE_NAMES = Object.values(BRIDGES).map(bridge => bridge.name);
 
 /** Bridge evaluation status */
 export type BridgeStatus = "evaluated" | "not_evaluated";
 
 /** Result of a single bridge assessment */
-export interface BridgeResult {
-  /** Bridge number (1-5) */
-  id: BridgeId;
-  /** Bridge name */
-  name: BridgeName;
-  /** Whether this bridge ran or was skipped after a fatal reachability error */
+export type BridgeResult<Id extends BridgeId = BridgeId> = typeof BRIDGES[Id] & {
+  /** Whether this bridge ran or a prerequisite prevented evaluation */
   status: BridgeStatus;
-  /** Score 0-100 for scored bridges (1, 2, 4, 5), null for detection-only (3) */
+  /** Score 0-100, or null for an unmeasured bridge or the Separation inventory */
   score: number | null;
   /** Score category for scored bridges, null for unscored */
   scoreLabel: "pass" | "partial" | "fail" | null;
@@ -63,11 +63,13 @@ export interface BridgeResult {
   durationMs: number;
   /** Optional message about the bridge's evaluation */
   message?: string;
+  /** Eligible checks (not skipped by policy) and how many returned a measured status. Set on evaluated bridges of a scan. */
+  measurement?: { measured: number; eligible: number };
   /** If true, scan should abort -- no further bridges attempted */
   abort?: boolean;
   /** Network error that stopped the scan */
   abortReason?: string;
-}
+};
 
 // === Scan Types ===
 
@@ -75,14 +77,53 @@ export interface BridgeResult {
 export interface ScanOptions {
   /** Per-request HTTP timeout in milliseconds (default: 10000) */
   timeout?: number;
-  /** Show verbose output with individual check details */
+  /** @deprecated Verbosity is controlled by the renderer. */
   verbose?: boolean;
-  /** Suppress spinner and terminal output (for JSON/quiet modes) */
+  /** @deprecated The library is silent. Use onProgress to receive updates. */
   silent?: boolean;
+  /** Called when the scan enters a new stage. Errors thrown by the callback, and rejections of a returned promise, are ignored. */
+  onProgress?: (stage: string) => void;
+  /** Cancel an in-progress scan. */
+  signal?: AbortSignal;
+  /** Overall scan deadline in milliseconds, including DNS, redirects, retries and queuing. */
+  deadlineMs?: number;
+  /** Allow fallback discovery through the public APIs.guru registry (default true). */
+  registryLookup?: boolean;
   /** Maximum simultaneous outbound HTTP requests (default: 8) */
   maxConcurrency?: number;
   /** Maximum outbound HTTP request attempts for the whole scan, counting every redirect hop and retry (default: 150) */
   maxRequests?: number;
+}
+
+export interface SharedState {
+  pageBody?: string;
+  pageUrl?: string;
+  pageHeaders?: Record<string, string>;
+  pageResponse?: HttpSuccess;
+  /** The homepage body was withheld from parsing because its markup exceeds the node or formatting-nesting limit. */
+  pageOverHtmlLimit?: boolean;
+  robotsSitemaps?: string[];
+  /** robotsSitemaps may stop short of the Sitemap lines robots.txt declares: the list was cut, or the file was cut or not read. */
+  robotsSitemapsCut?: boolean;
+  openApiCheck?: Check;
+  graphqlCheck?: Check;
+  openApiDocumentUrls?: string[];
+  /** The detected spec as JSON text, the form in which it crosses between bridges. */
+  openApiSpecText?: string | null;
+  /** That text parsed, in the bridges that read it. */
+  openApiSpec?: ParsedOpenApiSpec | null;
+  openApiDetected?: boolean;
+  openApiDiscoveryIncomplete?: boolean;
+  openApiHasWebhooks?: boolean;
+  openApiHasCallbacks?: boolean;
+  graphqlDetected?: boolean;
+  llmsTxtBody?: string | null;
+  rootLlmsResponse?: HttpResponse;
+  /** What the contact check reports of security.txt, or null. Standards reads it, so that no later bridge holds the file. */
+  securityTxtContact?: Pick<Check, "detail" | "data"> | null;
+  securityTxtIncomplete?: boolean;
+  /** The Terms link Standards found in the homepage it parsed, or null: Context holds the parsed spec and does not parse the page too. */
+  pageTermsUrl?: string | null;
 }
 
 /** Context shared across bridge checks during a single scan */
@@ -96,14 +137,27 @@ export interface ScanContext {
   /** Scan options */
   options: ScanOptions;
   /** Shared data between bridges (e.g., Bridge 2 OpenAPI result reused by Bridge 3) */
-  shared: Record<string, unknown>;
+  shared: SharedState;
+}
+
+/** Effective scan-wide baseline for HTTP probes and the coordinator's physical attempt counts.
+ * Individual probes can have shorter deadlines.
+ */
+export interface ScanRequestSummary {
+  timeoutMs: number;
+  deadlineMs?: number;
+  registryLookup?: boolean;
+  maxConcurrency: number;
+  maxRequests: number;
+  started: number;
+  denied: number;
 }
 
 /** A completed scan -- this is the JSON output public API contract */
 export interface ScanResult {
   /** Discriminant: a completed scan. Mirrors HttpResponse's `ok` field. */
   ok: true;
-  /** Schema version for JSON output stability (semver) */
+  /** Scanner package version. Comparing saved reports requires identical versions. */
   version: string;
   /** The URL that was scanned */
   url: string;
@@ -111,20 +165,24 @@ export interface ScanResult {
   scannedOrigin: string;
   /** True when the scan request budget ran out and at least one probe was skipped — treat affected checks as unmeasured, not failing */
   incomplete: boolean;
+  /** Absent from reports produced before request context was recorded. */
+  requestContext?: ScanRequestSummary;
   /** ISO 8601 timestamp when scan started */
   timestamp: string;
   /** Total scan duration in milliseconds */
   durationMs: number;
-  /** Overall score (0-100) averaged from scored bridges (1, 2, 4, 5) */
+  /** Rounded average of available numeric scores for Bridges 1, 2, 4 and 5 */
   overallScore: number;
   /** Overall score category */
   overallScoreLabel: "pass" | "partial" | "fail";
   /** Results for each bridge (always 5 entries, in order) */
-  bridges: [BridgeResult, BridgeResult, BridgeResult, BridgeResult, BridgeResult];
+  bridges: [BridgeResult<1>, BridgeResult<2>, BridgeResult<3>, BridgeResult<4>, BridgeResult<5>];
 }
 
 /** Why a scan could not produce a result. */
-export type ScanErrorKind = "invalid_url" | "scan_failed";
+export type ScanErrorKind = "invalid_url" | "invalid_options" | "scan_cancelled" | "scan_failed";
+
+export type CliErrorKind = ScanErrorKind | "diff_failed" | "usage_error";
 
 /** A scan that never produced a result. Mirrors HttpFailure. */
 export interface ScanFailure {
@@ -138,57 +196,3 @@ export interface ScanFailure {
  * narrow on `.ok` before using the result.
  */
 export type ScanOutcome = ScanResult | ScanFailure;
-
-// === HTTP Error Types ===
-
-/** Discriminated union for HTTP client errors (FOUND-03) */
-export type HttpErrorKind =
-  | "dns"
-  | "timeout"
-  | "ssrf_blocked"
-  | "http_error"
-  | "bot_protected"
-  | "connection_refused"
-  | "ssl_error"
-  | "body_too_large"
-  | "request_budget_exhausted"
-  | "unknown";
-
-/** HTTP error with discriminated kind field */
-export interface HttpError {
-  kind: HttpErrorKind;
-  message: string;
-  statusCode?: number;
-  url: string;
-}
-
-/** HTTP success response */
-export interface HttpSuccess {
-  ok: true;
-  url: string;
-  status: number;
-  headers: Record<string, string>;
-  body: string;
-  redirects: string[];
-  durationMs: number;
-}
-
-/** HTTP failure response */
-export interface HttpFailure {
-  ok: false;
-  error: HttpError;
-  /**
-   * The HTTP response, present only when the failure IS one — a 4xx/5xx
-   * (`http_error`) or bot-protection (`bot_protected`). Absent for
-   * network-level failures (dns, timeout, ssrf_blocked, connection_refused,
-   * ssl_error, body_too_large, request_budget_exhausted).
-   *
-   * Checks that grade a *rejection* rather than an absence — auth legibility
-   * (401/403 quality) and rate limits (headers on any response) — read this
-   * instead of treating every non-2xx as "unreachable".
-   */
-  response?: { status: number; headers: Record<string, string>; body: string };
-}
-
-/** Discriminated union for HTTP responses */
-export type HttpResponse = HttpSuccess | HttpFailure;

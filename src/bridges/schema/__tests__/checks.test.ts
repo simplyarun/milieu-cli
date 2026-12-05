@@ -79,8 +79,9 @@ describe("checkOperationIds", () => {
 });
 
 describe("checkSchemaTypes", () => {
-  it("returns pass when all schemas have type or $ref", () => {
+  it("returns pass when inline and referenced schemas declare a type", () => {
     const spec: ParsedOpenApiSpec = {
+      components: { schemas: { User: { type: "object" } } },
       paths: { "/users": { post: { requestBody: { content: { "application/json": { schema: { type: "object" } } } }, responses: { "200": { content: { "application/json": { schema: { $ref: "#/components/schemas/User" } } } } } } } },
     };
     expect(checkSchemaTypes(spec).status).toBe("pass");
@@ -114,6 +115,18 @@ describe("checkErrorSchemas", () => {
   });
 });
 
+it("grades a default error response when an operation has no explicit 4xx", () => {
+  const typed = { content: { "application/json": { schema: { type: "object" } } } };
+  const spec = { paths: { "/list": { get: { responses: { "200": {}, default: typed } } },
+    "/other": { get: { responses: { "400": {}, default: typed } } } } };
+  expect(checkErrorSchemas(spec)).toMatchObject({ status: "partial", data: { total4xx: 1, totalDefault: 1, defaultWithSchema: 1, withSchema: 1 } });
+});
+
+it("leaves unsupported schema compositions unmeasured across type and field checks", () => {
+  const spec = { paths: { "/list": { post: { requestBody: { content: { "application/json": { schema: { allOf: [{ type: "object" }] } } } } } } } };
+  for (const check of [checkSchemaTypes, checkRequiredFields, checkDescriptions]) expect(check(spec).status).toBe("error");
+});
+
 describe("checkRequiredFields", () => {
   it("returns pass when all request body schemas declare required", () => {
     const spec: ParsedOpenApiSpec = {
@@ -121,8 +134,8 @@ describe("checkRequiredFields", () => {
     };
     expect(checkRequiredFields(spec).status).toBe("pass");
   });
-  it("returns pass when no request body schemas have properties", () => {
-    expect(checkRequiredFields({ paths: { "/health": { get: {} } } }).status).toBe("pass");
+  it("is unmeasured when no request body schemas have properties", () => {
+    expect(checkRequiredFields({ paths: { "/health": { get: {} } } }).status).toBe("error");
   });
   it("returns fail when no schemas declare required", () => {
     const spec: ParsedOpenApiSpec = {
@@ -130,20 +143,83 @@ describe("checkRequiredFields", () => {
     };
     expect(checkRequiredFields(spec).status).toBe("fail");
   });
-  it("returns pass for undefined spec (no schemas to evaluate)", () => {
-    expect(checkRequiredFields(undefined).status).toBe("pass");
+  it("is unmeasured for undefined spec (no schemas to evaluate)", () => {
+    expect(checkRequiredFields(undefined).status).toBe("error");
   });
 });
 
 describe("checkDescriptions", () => {
+  it("counts a shared parameter once per path and preserves distinct overrides", () => {
+    const inherited = { in: "path", name: "id", description: "Item" };
+    const spec = { paths: {
+      "/a/{id}": { parameters: [inherited], get: {}, patch: {},
+        put: { parameters: [{ in: "path", name: "id", description: " " }] } },
+      "/b/{id}": { parameters: [inherited], get: {} },
+    } };
+    expect(checkDescriptions(spec)).toMatchObject({ status: "partial", data: { sampled: 3, withDescription: 2 } });
+  });
+
+  it("does not walk a non-string name or description that YAML aliases share many times", () => {
+    // Shaped like js-yaml output for `a1: &a1 [*s, *s]` ... `a16: &a16 [*a15, *a15]`:
+    // a small document whose printed form doubles with each level.
+    let reads = 0;
+    let tree: unknown = new Proxy(["x"], { get(target, key, receiver) { reads++; return Reflect.get(target, key, receiver) as unknown; } });
+    for (let i = 0; i < 16; i++) tree = [tree, tree];
+    const spec = { paths: { "/items": { get: { parameters: [
+      { in: "query", name: "q", description: tree },
+      { in: "query", name: tree, description: "Text" },
+    ] } } } } as unknown as ParsedOpenApiSpec;
+    expect(checkDescriptions(spec)).toMatchObject({ status: "partial", data: { sampled: 2, withDescription: 1 } });
+    expect(reads).toBe(0);
+  });
+
+  it("counts non-string descriptions as sampled without text and keeps distinct primitives apart", () => {
+    const spec = { paths: { "/items": {
+      get: { parameters: [{ in: "query", name: "a", description: 1 }, { in: "query", name: "b", description: ["x"] }] },
+      put: { parameters: [{ in: "query", name: "a", description: 2 }, { in: "query", name: "b", description: ["x"] }] },
+      patch: { parameters: [{ in: "query", name: "a", description: 1 }, { in: "query", name: "c", description: "Text" }] },
+    } } } as unknown as ParsedOpenApiSpec;
+    expect(checkDescriptions(spec)).toMatchObject({ status: "fail", data: { sampled: 4, withDescription: 1 } });
+  });
+
+  it("keys primitive names and descriptions as JSON prints them in an array and every object or array alike", () => {
+    const twice = (a: object, b: object) => checkDescriptions({ paths: { "/items": {
+      get: { parameters: [{ in: "query", ...a }] },
+      put: { parameters: [{ in: "query", ...b }] },
+    } } } as unknown as ParsedOpenApiSpec).data;
+    // null, a missing value and NaN all print as null.
+    expect(twice({ name: "a", description: null }, { name: "a" })).toEqual({ sampled: 1, withDescription: 0 });
+    expect(twice({ name: "a", description: NaN }, { name: "a", description: null })).toEqual({ sampled: 1, withDescription: 0 });
+    expect(twice({ name: "a", description: Infinity }, { name: "a" })).toEqual({ sampled: 1, withDescription: 0 });
+    // A number never matches the string that spells it.
+    expect(twice({ name: 1, description: "Text" }, { name: "1", description: "Text" })).toEqual({ sampled: 2, withDescription: 2 });
+    expect(twice({ name: true, description: "Text" }, { name: "true", description: "Text" })).toEqual({ sampled: 2, withDescription: 2 });
+    expect(twice({ name: "a", description: 1 }, { name: "a", description: "1" })).toEqual({ sampled: 2, withDescription: 1 });
+    // Objects and arrays share one key, so they are never printed.
+    expect(twice({ name: [], description: "Text" }, { name: {}, description: "Text" })).toEqual({ sampled: 1, withDescription: 1 });
+    expect(twice({ name: "a", description: ["x"] }, { name: "a", description: { y: 1 } })).toEqual({ sampled: 1, withDescription: 0 });
+  });
+
+  it("counts parameters whose names are distinct objects once when their descriptions match", () => {
+    // Pristine printed each name and counted these 5 parameters as 4 of 5. Such
+    // a spec is invalid, and one shared key keeps the work independent of the
+    // size of the value, at the cost of this lower count.
+    const spec = { paths: { "/items": { get: { parameters: [
+      { in: "query", name: { a: 1 }, description: "Same" }, { in: "query", name: { b: 1 }, description: "Same" },
+      { in: "query", name: { c: 1 }, description: "Same" }, { in: "query", name: { d: 1 }, description: "Same" },
+      { in: "query", name: "e" },
+    ] } } } } as unknown as ParsedOpenApiSpec;
+    expect(checkDescriptions(spec)).toMatchObject({ status: "partial", data: { sampled: 2, withDescription: 1 } });
+  });
+
   it("returns pass when >=80% of sampled fields have descriptions", () => {
     const spec: ParsedOpenApiSpec = {
       paths: { "/users": { get: { parameters: [{ name: "id", in: "path", description: "User ID" }, { name: "limit", in: "query", description: "Page size" }] } } },
     };
     expect(checkDescriptions(spec).status).toBe("pass");
   });
-  it("returns pass when no parameters or properties to evaluate", () => {
-    expect(checkDescriptions({ paths: { "/health": { get: {} } } }).status).toBe("pass");
+  it("is unmeasured when no parameters or properties to evaluate", () => {
+    expect(checkDescriptions({ paths: { "/health": { get: {} } } }).status).toBe("error");
   });
   it("returns fail when <40% have descriptions", () => {
     const spec: ParsedOpenApiSpec = {
@@ -151,7 +227,16 @@ describe("checkDescriptions", () => {
     };
     expect(checkDescriptions(spec).status).toBe("fail");
   });
-  it("returns pass for undefined spec (no fields to evaluate)", () => {
-    expect(checkDescriptions(undefined).status).toBe("pass");
+  it("is unmeasured for undefined spec (no fields to evaluate)", () => {
+    expect(checkDescriptions(undefined).status).toBe("error");
   });
+});
+
+it("counts an explicit type on a composed schema without attributing composed fields", () => {
+  const spec = { paths: { "/list": { post: { requestBody: { content: { "application/json": {
+    schema: { type: "object", allOf: [{ type: "object" }] },
+  } } } } } } };
+  expect(checkSchemaTypes(spec).status).toBe("pass");
+  expect(checkRequiredFields(spec).status).toBe("error");
+  expect(checkDescriptions(spec).status).toBe("error");
 });

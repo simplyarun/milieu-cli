@@ -1,18 +1,21 @@
+import { Response } from "undici";
 import { describe, it, expect } from "vitest";
+import { readBodyStream } from "../../../utils/response-body.js";
 import {
   parseRobotsTxt,
   matchesPath,
-  type RobotsTxtResult,
+  isAllowed,
 } from "../robots-parser.js";
+import { MAX_URL_LENGTH } from "../../../utils/url.js";
 
 describe("parseRobotsTxt", () => {
   it("returns empty result for empty string", () => {
     const result = parseRobotsTxt("");
     expect(result).toEqual({
-      parseable: true,
       ruleCount: 0,
       groups: [],
       sitemaps: [],
+      sitemapsTotal: 0,
     });
   });
 
@@ -27,9 +30,15 @@ describe("parseRobotsTxt", () => {
   });
 
   it("strips UTF-8 BOM", () => {
-    const result = parseRobotsTxt("\xEF\xBB\xBFUser-agent: *\nDisallow: /");
+    const result = parseRobotsTxt("\uFEFFUser-agent: *\nDisallow: /");
     expect(result.groups).toHaveLength(1);
     expect(result.groups[0].userAgents).toEqual(["*"]);
+  });
+
+  it("strips a UTF-8 BOM read under a declared ISO-8859-1 charset", async () => {
+    const response = new Response(Buffer.from("\uFEFFUser-agent: *\nDisallow: /"), { headers: { "content-type": "text/plain; charset=iso-8859-1" } });
+    const result = parseRobotsTxt((await readBodyStream(response, 1024, new AbortController().signal)).body);
+    expect(result.groups).toEqual([{ userAgents: ["*"], rules: [{ type: "disallow", path: "/" }] }]);
   });
 
   it("handles CRLF line endings", () => {
@@ -120,11 +129,6 @@ describe("parseRobotsTxt", () => {
       { type: "disallow", path: "/" },
       { type: "allow", path: "/public" },
     ]);
-  });
-
-  it("sets parseable to true", () => {
-    const result = parseRobotsTxt("User-agent: *\nDisallow: /");
-    expect(result.parseable).toBe(true);
   });
 
   it("handles multiple sitemaps", () => {
@@ -276,4 +280,91 @@ describe("matchesPath", () => {
   it("does not match when pattern has more segments", () => {
     expect(matchesPath("/a/b/c", "/a/b")).toBe(false);
   });
+});
+
+describe("path rule precedence", () => {
+  const rules = parseRobotsTxt("User-agent: *\nDisallow: /\nAllow: /docs\nDisallow: /docs/private").groups[0].rules;
+  it.each([["/", false], ["/docs/help", true], ["/docs/private/items", false], ["/d%6Fcs", true]])(
+    "uses the longest matching path for %s", (path, allowed) => expect(isAllowed(rules, String(path))).toBe(allowed),
+  );
+  it("normalizes non-ASCII octets while preserving encoded delimiters", () => {
+    expect(matchesPath("/caf%C3%A9", "café")).toBe(true);
+    expect(matchesPath("/x%2fy", "/x/y")).toBe(false);
+  });
+});
+
+it("resolves relative sitemap declarations and discards malformed or non-HTTP destinations", () => {
+  const body = ["Sitemap:", "Sitemap: not a URL", "Sitemap: ftp://example.org/file", "Sitemap: https://user@example.org/map",
+    "Sitemap: /docs/sitemap.xml", "Sitemap: HTTPS://EXAMPLE.ORG/site.xml"].join("\n");
+  expect(parseRobotsTxt(body, "https://example.com/robots.txt").sitemaps).toEqual([
+    "https://example.com/docs/sitemap.xml", "https://example.org/site.xml",
+  ]);
+});
+
+it("uses the product token from versioned agents and isolates malformed groups", () => {
+  const body = "User-agent: GPTBot/1.0\nAllow: /\nUser-agent: invalid?token\nDisallow: /";
+  expect(parseRobotsTxt(body).groups).toEqual([
+    { userAgents: ["gptbot"], rules: [{ type: "allow", path: "/" }] },
+    { userAgents: [], rules: [{ type: "disallow", path: "/" }] },
+  ]);
+});
+
+it.each(["K", "ſ"])("matches %s only by its own UTF-8 octets", value => {
+  expect(matchesPath("/" + value, "/" + encodeURIComponent(value))).toBe(true);
+  expect(matchesPath("/" + value, "/" + value.normalize("NFKC"))).toBe(false);
+});
+
+it("keeps every sitemap declaration in file order, duplicates included", () => {
+  const body = Array.from({ length: 50 }, (_, i) => `Sitemap: /s${i % 40}.xml`).join("\n");
+  const result = parseRobotsTxt(body, "https://example.com/robots.txt");
+  expect(result.sitemaps).toEqual(Array.from({ length: 50 }, (_, i) => `https://example.com/s${i % 40}.xml`));
+  expect(result.sitemapsTotal).toBe(50);
+});
+
+it("keeps the sitemaps that fit a total length budget up to the first that does not, and counts them all", () => {
+  const href = (length: number) => "https://example.com/" + "a".repeat(length - 20);
+  const parse = (urls: string[]) => parseRobotsTxt(urls.map(url => "Sitemap: " + url).join("\n"));
+  // 127 URLs of the maximum length leave 8192 characters of the 1,048,576 budget.
+  const full = Array.from({ length: 127 }, () => href(MAX_URL_LENGTH));
+  const exact = parse([...full, href(8092), href(100), href(21)]);
+  expect(exact.sitemaps).toEqual([...full, href(8092), href(100)]);
+  expect(exact.sitemaps.join("")).toHaveLength(1_048_576);
+  expect(exact.sitemapsTotal).toBe(130);
+  expect(exact.sitemapsCut).toBe(true);
+  expect(parse([...full, href(8092), href(100)]).sitemapsCut).toBeUndefined();
+  // The list is a prefix of the file. A later URL that would fit is left out too, so no kept one follows a gap.
+  const cut = parse([...full, href(8092), href(101), href(100), href(21)]);
+  expect(cut.sitemaps).toEqual([...full, href(8092)]);
+  expect(cut.sitemapsTotal).toBe(131);
+});
+
+it("reports a cut only when a Sitemap URL it left out is not one it kept", () => {
+  // Each line resolves to a URL as long as the one robots.txt was served from: 200 of them outgrow the retained list.
+  const documentUrl = "https://example.com/" + "p".repeat(MAX_URL_LENGTH - 64) + "/robots.txt";
+  const repeats = "Sitemap: same.xml\n".repeat(200);
+  const repeated = parseRobotsTxt(repeats, documentUrl);
+  expect(repeated.sitemapsTotal).toBe(200);
+  expect(repeated.sitemaps.length).toBeLessThan(200);
+  // Every line left out names the sitemap the retained ones already name.
+  expect(repeated.sitemapsCut).toBeUndefined();
+  expect(parseRobotsTxt(repeats + "Sitemap: other.xml\n", documentUrl).sitemapsCut).toBe(true);
+  expect(parseRobotsTxt(repeats + "Sitemap: other.xml\n" + repeats, documentUrl).sitemapsCut).toBe(true);
+  expect(parseRobotsTxt("Sitemap: https://example.com/a.xml\nSitemap: https://example.com/a.xml").sitemapsCut).toBeUndefined();
+  // A repeat of any kept URL loses nothing, not only a repeat of the first.
+  const two = "Sitemap: first.xml\n".repeat(60) + "Sitemap: second.xml\n".repeat(140);
+  expect(parseRobotsTxt(two, documentUrl)).toMatchObject({ sitemapsTotal: 200 });
+  expect(new Set(parseRobotsTxt(two, documentUrl).sitemaps).size).toBe(2);
+  expect(parseRobotsTxt(two, documentUrl).sitemapsCut).toBeUndefined();
+  expect(parseRobotsTxt(two + "Sitemap: first.xml\n", documentUrl).sitemapsCut).toBeUndefined();
+  expect(parseRobotsTxt(two + "Sitemap: third.xml\n", documentUrl).sitemapsCut).toBe(true);
+});
+
+it("bounds the sitemaps retained from short relative lines in a robots.txt at a long URL", () => {
+  const documentUrl = "https://example.com/" + "p".repeat(MAX_URL_LENGTH - 64) + "/robots.txt";
+  const body = Array.from({ length: 30_000 }, (_, i) => "Sitemap: s" + i).join("\n");
+  const result = parseRobotsTxt(body, documentUrl);
+  expect(result.sitemapsTotal).toBe(30_000);
+  expect(result.sitemaps[0]).toBe(documentUrl.slice(0, -"robots.txt".length) + "s0");
+  expect(result.sitemaps.join("").length).toBeLessThanOrEqual(1_048_576);
+  expect(result.sitemaps.length).toBeLessThan(200);
 });

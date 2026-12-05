@@ -1,5 +1,7 @@
+import { scoreChecks } from "../../core/scoring.js";
 import type { BridgeResult, Check, ScanContext } from "../../core/types.js";
-import type { ParsedOpenApiSpec } from "./oas-types.js";
+import { collectOperations, unreadPathItemCount } from "./oas-types.js";
+import { SchemaWorkBudget, SchemaWorkLimit } from "./schema-sources.js";
 import { checkOperationIds } from "./operation-ids.js";
 import { checkSchemaTypes } from "./schema-types.js";
 import { checkErrorSchemas } from "./error-schemas.js";
@@ -22,23 +24,20 @@ const NO_SPEC_CHECKS: Array<{ id: string; label: string }> = [
   { id: "schema_descriptions", label: "Field Descriptions" },
 ];
 
-function calculateScore(checks: Check[]): { score: number; scoreLabel: "pass" | "partial" | "fail" } {
-  let points = 0;
-  let maxPoints = 0;
-  for (const check of checks) {
-    maxPoints += 1;
-    if (check.status === "pass") points += 1;
-    else if (check.status === "partial") points += 0.5;
-  }
-  const score = maxPoints === 0 ? 0 : Math.round((points / maxPoints) * 100);
-  const scoreLabel = score >= 80 ? "pass" : score >= 40 ? "partial" : "fail";
-  return { score, scoreLabel };
-}
-
-export async function runSchemaBridge(ctx: ScanContext): Promise<BridgeResult> {
+export async function runSchemaBridge(ctx: ScanContext, budget = new SchemaWorkBudget()): Promise<BridgeResult<4>> {
   const start = performance.now();
   const hasSpec = ctx.shared.openApiDetected === true && ctx.shared.openApiSpec != null;
-  const spec = hasSpec ? (ctx.shared.openApiSpec as ParsedOpenApiSpec) : undefined;
+  const spec = hasSpec ? ctx.shared.openApiSpec ?? undefined : undefined;
+
+  if (!hasSpec && (ctx.shared.openApiDiscoveryIncomplete || ctx.shared.openApiDetected)) {
+    const message = ctx.shared.openApiDiscoveryIncomplete
+      ? "OpenAPI discovery was incomplete, so schema quality could not be measured."
+      : "An OpenAPI document was indicated, but its contents were unavailable for schema evaluation.";
+    return {
+      id: 4, name: "Schema", status: "not_evaluated", score: null, scoreLabel: null,
+      checks: [], durationMs: Math.round(performance.now() - start), message,
+    };
+  }
 
   // No spec → all five checks fail over a FIXED denominator (score 0), not
   // null. Excluding Bridge 4 from the average when there's no spec made the
@@ -49,25 +48,45 @@ export async function runSchemaBridge(ctx: ScanContext): Promise<BridgeResult> {
     const checks: Check[] = NO_SPEC_CHECKS.map(({ id, label }) => ({
       id, label, status: "fail" as const, detail: NO_SPEC_MESSAGES[id],
     }));
-    const { score, scoreLabel } = calculateScore(checks);
+    const { score, scoreLabel } = scoreChecks(checks);
     return {
       id: 4, name: "Schema", status: "evaluated", score, scoreLabel, checks,
       durationMs: Math.round(performance.now() - start),
     };
   }
 
-  const checks: Check[] = [
-    checkOperationIds(spec),
-    checkSchemaTypes(spec),
-    checkErrorSchemas(spec),
-    checkRequiredFields(spec),
-    checkDescriptions(spec),
-  ];
+  try {
+    // Every Schema check grades the operation collection. Even one unread
+    // path can hide operations, request fields and error responses.
+    const unread = unreadPathItemCount(spec, budget);
+    if (unread) {
+      return {
+        id: 4, name: "Schema", status: "not_evaluated", score: null, scoreLabel: null, checks: [],
+        durationMs: Math.round(performance.now() - start),
+        message: `${unread} referenced OpenAPI path item(s) could not be inspected, so the full set of operations is unknown.`,
+      };
+    }
 
-  const { score, scoreLabel } = calculateScore(checks);
+    const ops = collectOperations(spec, budget);
+    const checks: Check[] = [
+      checkOperationIds(spec, ops, budget),
+      checkSchemaTypes(spec, ops, budget),
+      checkErrorSchemas(spec, ops, budget),
+      checkRequiredFields(spec, ops, budget),
+      checkDescriptions(spec, ops, budget),
+    ];
 
-  return {
-    id: 4, name: "Schema", status: "evaluated", score, scoreLabel, checks,
-    durationMs: Math.round(performance.now() - start),
-  };
+    const { score, scoreLabel } = scoreChecks(checks);
+
+    return {
+      id: 4, name: "Schema", status: "evaluated", score, scoreLabel, checks,
+      durationMs: Math.round(performance.now() - start),
+    };
+  } catch (error) {
+    if (!(error instanceof SchemaWorkLimit)) throw error;
+    return {
+      id: 4, name: "Schema", status: "not_evaluated", score: null, scoreLabel: null, checks: [],
+      durationMs: Math.round(performance.now() - start), message: error.message,
+    };
+  }
 }

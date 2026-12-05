@@ -1,14 +1,18 @@
+import { scoreChecks } from "../../core/scoring.js";
 import type { BridgeResult, Check, ScanContext } from "../../core/types.js";
-import { checkOpenApi } from "./openapi.js";
+import { incompleteHomepage } from "./probe-evidence.js";
+import { checkOpenApi, withRegistry } from "./openapi.js";
 import { checkLlmsTxt, checkLlmsFullTxt } from "./llms-txt.js";
-import { checkMcpEndpoint } from "./mcp.js";
-import { checkJsonLd } from "./json-ld.js";
-import { checkSchemaOrg } from "./schema-org.js";
+import { checkMcpEndpoint, MCP_PATH } from "./mcp.js";
+import { HTML_LIMIT_DETAIL, htmlElements } from "../../utils/html.js";
+import { checkJsonLd, extractJsonLdBlocks, jsonLdScripts } from "./json-ld.js";
+import { checkSchemaOrg, itemtypes } from "./schema-org.js";
 import { checkSecurityTxt } from "./well-known.js";
 import { checkGraphql } from "./graphql.js";
 import { checkSitemap } from "./sitemap.js";
 import { checkMarkdownNegotiation } from "./markdown-negotiation.js";
 import { checkA2aAgentCard } from "./a2a-agent-card.js";
+import { extractTosUrlFromHtml, securityTxtContact } from "../context/tos-contact.js";
 import { httpGet } from "../../utils/http-client.js";
 
 /**
@@ -33,69 +37,83 @@ const CHECK_WEIGHTS: Record<string, number> = {
   standards_a2a_agent_card: 1,
 };
 
-function calculateScore(checks: Check[]): { score: number; scoreLabel: "pass" | "partial" | "fail" } {
-  let points = 0;
-  let maxPoints = 0;
-  for (const check of checks) {
-    // Error = probe never ran (e.g. request budget exhausted): unmeasured,
-    // excluded from both numerator and denominator.
-    if (check.status === "error") continue;
-    const weight = CHECK_WEIGHTS[check.id] ?? 1;
-    maxPoints += weight;
-    if (check.status === "pass") points += weight;
-    else if (check.status === "partial") points += weight * 0.5;
-  }
-  const score = maxPoints === 0 ? 0 : Math.round((points / maxPoints) * 100);
-  const scoreLabel = score >= 60 ? "pass" : score >= 30 ? "partial" : "fail";
-  return { score, scoreLabel };
+/** What the homepage checks read from the page's tree. An element keeps the whole tree in memory, so none leaves here. */
+function readHomepage(pageBody: string, pageUrl: string) {
+  const elements = [...htmlElements(pageBody)];
+  return { scripts: jsonLdScripts(elements), itemtypes: itemtypes(elements), termsUrl: extractTosUrlFromHtml(elements, pageUrl) };
 }
 
-export async function runStandardsBridge(ctx: ScanContext): Promise<BridgeResult> {
+/**
+ * The checks on the homepage's markup, and its Terms link. The page's tree can take half the bridge's heap and so
+ * can one JSON-LD block once it is parsed: the tree is let go before a block is parsed, and the blocks' text here.
+ */
+function checkHomepage(pageBody: string, pageUrl: string) {
+  const { scripts, itemtypes, termsUrl } = readHomepage(pageBody, pageUrl);
+  const jsonLdCheck = checkJsonLd(extractJsonLdBlocks(scripts));
+  return { jsonLdCheck, schemaOrgCheck: checkSchemaOrg(itemtypes, jsonLdCheck), termsUrl };
+}
+
+export async function runStandardsBridge(ctx: ScanContext): Promise<BridgeResult<2>> {
   const start = performance.now();
-  const pageBody = (ctx.shared.pageBody as string) ?? "";
-  const robotsSitemaps = (ctx.shared.robotsSitemaps as string[]) ?? [];
+  const pageBody = ctx.shared.pageBody ?? "";
+  const robotsSitemaps = ctx.shared.robotsSitemaps ?? [];
 
-  // Phase 1: parallel independent probes
-  const [sitemapResult, markdownResult, llmsTxtResult, llmsFullTxtCheck, securityTxtResult, mcpDiscoveryResponse, a2aAgentCardCheck] = await Promise.all([
-    checkSitemap(ctx.baseUrl, robotsSitemaps, ctx.options.timeout),
-    checkMarkdownNegotiation(ctx.baseUrl, ctx.options.timeout),
-    checkLlmsTxt(ctx.baseUrl, ctx.options.timeout),
-    checkLlmsFullTxt(ctx.baseUrl, ctx.options.timeout),
-    checkSecurityTxt(ctx.baseUrl, ctx.options.timeout),
-    httpGet(`${ctx.baseUrl}/.well-known/mcp.json`, { timeout: ctx.options.timeout, headers: { Accept: "application/json" } }),
-    checkA2aAgentCard(ctx.baseUrl, ctx.options.timeout),
+  const { baseUrl, options: { timeout, registryLookup } } = ctx;
+  const sitemap = checkSitemap(baseUrl, robotsSitemaps, timeout, ctx.shared.robotsSitemapsCut);
+  const llms = checkLlmsTxt(baseUrl, timeout);
+  // The declaration is requested here, among the first probes, and named only as the check that reads it: a
+  // response this function names is held, body and all, for as long as the bridge runs.
+  const mcp = Promise.all([llms, httpGet(new URL(MCP_PATH, baseUrl).href, { timeout, headers: { Accept: "application/json" } })])
+    .then(([index, response]) => checkMcpEndpoint(baseUrl, timeout, pageBody, index.body ?? undefined, response));
+  const probes = Promise.all([
+    sitemap, checkMarkdownNegotiation(baseUrl, timeout), llms, checkLlmsFullTxt(baseUrl, timeout),
+    // Context reports one Contact line of security.txt. It is read as the file arrives, and the file let go.
+    checkSecurityTxt(baseUrl, timeout).then(({ check, body }) => ({ check, contact: body ? securityTxtContact(body) : null })),
+    checkA2aAgentCard(baseUrl, timeout),
+    sitemap.then(result => checkOpenApi(baseUrl, timeout, result.apiRelevantUrls, false, ctx.shared.pageResponse)),
+    checkGraphql(baseUrl, timeout), mcp,
   ]);
 
-  // Phase 2: OpenAPI + GraphQL + MCP (depend on Phase 1 results)
-  const [openApiResult, graphqlResult, mcpResult] = await Promise.all([
-    checkOpenApi(ctx.baseUrl, ctx.options.timeout, sitemapResult.apiRelevantUrls),
-    checkGraphql(ctx.baseUrl, ctx.options.timeout),
-    checkMcpEndpoint(ctx.baseUrl, ctx.options.timeout, pageBody, llmsTxtResult.body ?? undefined, mcpDiscoveryResponse),
-  ]);
+  // The homepage is read while the answers are on their way, when the bridge holds the least.
+  const { jsonLdCheck, schemaOrgCheck, termsUrl } = checkHomepage(pageBody, ctx.shared.pageUrl ?? baseUrl);
 
-  // Synchronous HTML-based checks
-  const jsonLdCheck = checkJsonLd(pageBody);
-  const schemaOrgCheck = checkSchemaOrg(pageBody, jsonLdCheck);
+  const [sitemapResult, markdownResult, llmsTxtResult, llmsFullTxtCheck, securityTxtResult, a2aAgentCardCheck,
+    localOpenApi, graphqlResult, mcpResult] = await probes;
+
+  const openApiResult = !localOpenApi.detected && registryLookup !== false
+    ? await withRegistry(localOpenApi, baseUrl, timeout) : localOpenApi;
 
   // Store results for downstream bridges
+  ctx.shared.openApiCheck = openApiResult.check;
+  ctx.shared.graphqlCheck = graphqlResult.check;
+  ctx.shared.openApiDocumentUrls = openApiResult.verifiedDocumentUrls ?? [];
   ctx.shared.openApiDetected = openApiResult.detected;
-  ctx.shared.openApiSpec = openApiResult.parsedSpec ?? null;
+  ctx.shared.openApiSpecText = openApiResult.specText;
+  ctx.shared.openApiDiscoveryIncomplete = openApiResult.check.status === "error";
   ctx.shared.openApiHasWebhooks = openApiResult.hasWebhooks;
   ctx.shared.openApiHasCallbacks = openApiResult.hasCallbacks;
   ctx.shared.graphqlDetected = graphqlResult.detected;
-  ctx.shared.mcpDetected = mcpResult.detected;
-  ctx.shared.sitemapUrls = sitemapResult.urls;
   ctx.shared.llmsTxtBody = llmsTxtResult.body;
-  ctx.shared.securityTxtBody = securityTxtResult.body;
+  ctx.shared.rootLlmsResponse = llmsTxtResult.response;
+  ctx.shared.securityTxtContact = securityTxtResult.contact;
+  ctx.shared.securityTxtIncomplete = securityTxtResult.check.status === "error";
+  // Read here, where the page is parsed already. Context holds the parsed spec, and with a parsed page beside it
+  // the two could take more than its heap.
+  ctx.shared.pageTermsUrl = termsUrl;
+
+  const homepageCheck = (check: Check): Check => incompleteHomepage(ctx.shared)
+    ? { id: check.id, label: check.label, status: "error",
+      detail: ctx.shared.pageOverHtmlLimit ? "Homepage " + HTML_LIMIT_DETAIL : "Homepage could not be fully inspected" }
+    : check;
 
   const checks: Check[] = [
     openApiResult.check, graphqlResult.check, sitemapResult.check,
     markdownResult.check, llmsTxtResult.check, llmsFullTxtCheck,
-    mcpResult.check, jsonLdCheck, schemaOrgCheck, securityTxtResult.check,
+    mcpResult.check, homepageCheck(jsonLdCheck), homepageCheck(schemaOrgCheck), securityTxtResult.check,
     a2aAgentCardCheck,
   ];
 
-  const { score, scoreLabel } = calculateScore(checks);
+  const { score, scoreLabel } = scoreChecks(checks, CHECK_WEIGHTS, 60, 30);
 
   return { id: 2, name: "Standards", status: "evaluated", score, scoreLabel, checks, durationMs: Math.round(performance.now() - start) };
 }

@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import type { Check, CheckStatus, HttpResponse, ScanContext } from "../../../core/types.js";
+import type { CheckStatus, HttpResponse, ScanContext } from "../../../core/types.js";
 
 // Mock all check modules
 vi.mock("../openapi.js", () => ({
   checkOpenApi: vi.fn(),
+  withRegistry: vi.fn(result => result),
 }));
 vi.mock("../llms-txt.js", () => ({
   checkLlmsTxt: vi.fn(),
@@ -11,14 +12,19 @@ vi.mock("../llms-txt.js", () => ({
 }));
 vi.mock("../mcp.js", () => ({
   checkMcpEndpoint: vi.fn(),
+  MCP_PATH: "/.well-known/mcp.json",
 }));
 vi.mock("../json-ld.js", () => ({
   checkJsonLd: vi.fn(),
+  extractJsonLdBlocks: vi.fn(() => ({ blockCount: 0, blocks: [], truncated: false, schemaOrgTypes: [], schemaOrgTypesTruncated: false })),
+  jsonLdScripts: vi.fn(() => []),
 }));
 vi.mock("../schema-org.js", () => ({
   checkSchemaOrg: vi.fn(),
+  itemtypes: vi.fn(() => []),
 }));
-vi.mock("../well-known.js", () => ({
+vi.mock("../well-known.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../well-known.js")>(),
   checkSecurityTxt: vi.fn(),
 }));
 vi.mock("../graphql.js", () => ({
@@ -38,7 +44,7 @@ vi.mock("../../../utils/http-client.js", () => ({
 }));
 
 import { runStandardsBridge } from "../index.js";
-import { checkOpenApi } from "../openapi.js";
+import { checkOpenApi, withRegistry } from "../openapi.js";
 import { checkLlmsTxt, checkLlmsFullTxt } from "../llms-txt.js";
 import { checkMcpEndpoint } from "../mcp.js";
 import { checkJsonLd } from "../json-ld.js";
@@ -54,7 +60,7 @@ import { httpGet } from "../../../utils/http-client.js";
 // Helpers
 // ---------------------------------------------------------------------------
 
-function makeCheck(status: CheckStatus, id = "test_check"): Check {
+function makeCheck(status: CheckStatus, id = "test_check") {
   return { id, label: "Test Check", status };
 }
 
@@ -64,7 +70,7 @@ function makeCtx(overrides?: Partial<ScanContext>): ScanContext {
     domain: "example.com",
     baseUrl: "https://example.com",
     options: { timeout: 5000 },
-    shared: {},
+    shared: { pageBody: "" },
     ...overrides,
   };
 }
@@ -82,7 +88,7 @@ function setupAllPass(): void {
     detected: true,
     hasWebhooks: false,
     hasCallbacks: false,
-    parsedSpec: null,
+    specText: null,
   });
   vi.mocked(checkGraphql).mockResolvedValue({
     check: makeCheck("pass", "graphql_endpoint"),
@@ -120,7 +126,7 @@ function setupAllFail(): void {
     detected: false,
     hasWebhooks: false,
     hasCallbacks: false,
-    parsedSpec: null,
+    specText: null,
   });
   vi.mocked(checkGraphql).mockResolvedValue({
     check: makeCheck("fail", "graphql_endpoint"),
@@ -156,6 +162,15 @@ function setupAllFail(): void {
 // ---------------------------------------------------------------------------
 
 describe("runStandardsBridge", () => {
+  it("keeps a local miss and skips the registry when lookup is disabled", async () => {
+    setupAllFail();
+    vi.mocked(withRegistry).mockClear();
+    const ctx = makeCtx({ options: { registryLookup: false } });
+    const bridge = await runStandardsBridge(ctx);
+    expect(withRegistry).not.toHaveBeenCalled();
+    expect(bridge.checks.find(check => check.id === "openapi_spec")?.status).toBe("fail");
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -202,7 +217,7 @@ describe("runStandardsBridge", () => {
       detected: true,
       hasWebhooks: false,
       hasCallbacks: false,
-      parsedSpec: null,
+      specText: null,
     });
     vi.mocked(checkGraphql).mockResolvedValue({
       check: makeCheck("pass", "graphql_endpoint"),
@@ -251,7 +266,7 @@ describe("runStandardsBridge", () => {
       detected: true,
       hasWebhooks: false,
       hasCallbacks: false,
-      parsedSpec: null,
+      specText: null,
     });
     vi.mocked(checkGraphql).mockResolvedValue({
       check: makeCheck("fail", "graphql_endpoint"),
@@ -300,25 +315,13 @@ describe("runStandardsBridge", () => {
     expect(ctx.shared.openApiDetected).toBe(false);
   });
 
-  it("passes ctx.shared.pageBody to JSON-LD and Schema.org checks", async () => {
-    setupAllPass();
-    const ctx = makeCtx({ shared: { pageBody: "<html>test</html>" } });
-    await runStandardsBridge(ctx);
-
-    expect(checkJsonLd).toHaveBeenCalledWith("<html>test</html>");
-    expect(checkSchemaOrg).toHaveBeenCalledWith(
-      "<html>test</html>",
-      expect.any(Object),
-    );
-  });
-
-  it("passes empty string to JSON-LD and Schema.org when pageBody is undefined", async () => {
-    setupAllPass();
-    const ctx = makeCtx(); // shared: {} -- no pageBody
-    await runStandardsBridge(ctx);
-
-    expect(checkJsonLd).toHaveBeenCalledWith("");
-    expect(checkSchemaOrg).toHaveBeenCalledWith("", expect.any(Object));
+  it("reports missing and incomplete homepage inputs as unmeasured", async () => {
+    setupAllFail();
+    for (const shared of [{}, { pageBody: "<html>", pageResponse: { ok: true as const, url: "https://example.com",
+      status: 206, redirects: [], headers: {}, durationMs: 1, body: "<html>" } }]) {
+      const result = await runStandardsBridge(makeCtx({ shared }));
+      for (const id of ["json_ld", "schema_org"]) expect(result.checks.find(check => check.id === id)?.status).toBe("error");
+    }
   });
 
   it("returns durationMs as a number >= 0", async () => {
@@ -342,13 +345,39 @@ describe("runStandardsBridge", () => {
     expect(ctx.shared.llmsTxtBody).toBeNull();
   });
 
+  it("stores the homepage's Terms link in ctx.shared, resolved against the page it was read from", async () => {
+    setupAllFail();
+    const ctx = makeCtx({ shared: { pageUrl: "https://example.com/en/", pageBody: '<a href="legal/terms">Terms</a>' } });
+    await runStandardsBridge(ctx);
+    expect(ctx.shared.pageTermsUrl).toBe("https://example.com/en/legal/terms");
+    const none = makeCtx({ shared: { pageBody: '<a href="/pricing">Pricing</a>' } });
+    await runStandardsBridge(none);
+    expect(none.shared.pageTermsUrl).toBeNull();
+  });
+
+  it("stores what the contact check reports of security.txt in ctx.shared, and not the file", async () => {
+    setupAllPass();
+    const body = "# policy\n".repeat(1000) + "Contact: mailto:test@example.com\nExpires: 2031-01-01T00:00:00.000Z\n";
+    vi.mocked(checkSecurityTxt).mockResolvedValue({ check: makeCheck("pass", "security_txt"), body });
+    const ctx = makeCtx();
+    await runStandardsBridge(ctx);
+    expect(ctx.shared.securityTxtContact).toEqual({
+      detail: "Contact info found in security.txt: mailto:test@example.com", data: { email: "test@example.com", url: null },
+    });
+    expect(JSON.stringify(ctx.shared)).not.toContain("# policy");
+    setupAllFail();
+    const none = makeCtx();
+    await runStandardsBridge(none);
+    expect(none.shared.securityTxtContact).toBeNull();
+  });
+
   it("stores openApiHasWebhooks and openApiHasCallbacks in ctx.shared", async () => {
     vi.mocked(checkOpenApi).mockResolvedValue({
       check: makeCheck("pass", "openapi_spec"),
       detected: true,
       hasWebhooks: true,
       hasCallbacks: true,
-      parsedSpec: null,
+      specText: null,
     });
     vi.mocked(checkGraphql).mockResolvedValue({ check: makeCheck("pass", "graphql_endpoint"), detected: true });
     vi.mocked(checkSitemap).mockResolvedValue({ check: makeCheck("pass", "sitemap"), urls: [], apiRelevantUrls: [] });
@@ -373,20 +402,6 @@ describe("runStandardsBridge", () => {
     await runStandardsBridge(ctx);
     expect(ctx.shared.openApiHasWebhooks).toBe(false);
     expect(ctx.shared.openApiHasCallbacks).toBe(false);
-  });
-
-  it("stores ctx.shared.mcpDetected from MCP result", async () => {
-    setupAllPass();
-    const ctx = makeCtx();
-    await runStandardsBridge(ctx);
-    expect(ctx.shared.mcpDetected).toBe(true);
-  });
-
-  it("stores mcpDetected false when MCP not found", async () => {
-    setupAllFail();
-    const ctx = makeCtx();
-    await runStandardsBridge(ctx);
-    expect(ctx.shared.mcpDetected).toBe(false);
   });
 
   it("passes pageBody and llmsTxtBody to MCP check in Phase 2", async () => {

@@ -7,7 +7,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import type { ScanContext, HttpResponse } from "../../core/types.js";
+import type { ScanContext } from "../../core/types.js";
 
 // ---------------------------------------------------------------------------
 // Mocks -- HTTP layer and DNS only
@@ -15,10 +15,14 @@ import type { ScanContext, HttpResponse } from "../../core/types.js";
 
 vi.mock("../../utils/http-client.js", () => ({
   httpGet: vi.fn(),
+  httpGetBytes: async (url: string) => {
+    const result = await httpGet(url);
+    return result.ok ? { ...result, body: new TextEncoder().encode(result.body) } : result;
+  },
 }));
 
 vi.mock("../../utils/ssrf.js", () => ({
-  validateDns: vi.fn().mockResolvedValue({ safe: true, ip: "93.184.216.34" }),
+  validateDns: vi.fn().mockResolvedValue({ safe: true, addresses: ["93.184.216.34"] }),
 }));
 
 import { httpGet } from "../../utils/http-client.js";

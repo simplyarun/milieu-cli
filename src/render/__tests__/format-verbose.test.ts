@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import type { Check } from "../../core/types.js";
+import { discoveryGuidance } from "../discovery-guidance.js";
+import { terminalText } from "../terminal-text.js";
 import { formatVerboseChecks } from "../format-verbose.js";
 
 function stripAnsi(str: string): string {
@@ -10,6 +12,23 @@ function stripAnsi(str: string): string {
 }
 
 describe("formatVerboseChecks", () => {
+  it("offers a scan command only for a canonical shell-safe external origin", () => {
+    const guidance = discoveryGuidance({
+      id: "developer_docs", label: "Developer docs", status: "pass", data: {
+        observations: [], externalOrigins: ["https://docs.example", "https://docs_service.example", "https://[2001:db8::1]"],
+        supplementary: { index: {} },
+      },
+    }).join("\n");
+    expect(guidance).toContain("milieu scan https://docs.example");
+    expect(guidance).toContain("milieu scan \"https://[2001:db8::1]\"");
+    expect(guidance).toContain("Published external docs origin: https://docs_service.example");
+    expect(guidance).not.toContain("milieu scan https://docs_service.example");
+    expect(guidance).not.toContain("undefined");
+  });
+  it("keeps report text on one line and removes invisible formatting", () => {
+    expect(terminalText("one\u2028two\u2060three\uD800four")).toBe("one two three four");
+  });
+
   it("formats a passing check with checkmark symbol", () => {
     const checks: Check[] = [
       { id: "https", label: "HTTPS available", status: "pass" },
@@ -37,13 +56,12 @@ describe("formatVerboseChecks", () => {
     expect(output).toContain("CCBot: partial");
   });
 
-  it("formats an error check with x symbol", () => {
+  it("identifies an unmeasured check separately from a failure", () => {
     const checks: Check[] = [
       { id: "err", label: "Error check", status: "error" },
     ];
     const output = stripAnsi(formatVerboseChecks(checks));
-    expect(output).toContain("\u2718");
-    expect(output).toContain("Error check");
+    expect(output).toContain("? unmeasured Error check");
   });
 
   it("includes detail text when provided", () => {

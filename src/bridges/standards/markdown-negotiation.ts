@@ -1,3 +1,6 @@
+import { isMarkdownMediaType, mediaType } from "../../utils/http-types.js";
+import { looksLikeHtml } from "../../utils/html.js";
+import { unmeasured } from "./probe-evidence.js";
 import type { Check } from "../../core/types.js";
 import { httpGet } from "../../utils/http-client.js";
 
@@ -45,9 +48,9 @@ function parseContentSignal(
 /**
  * Check if a Content-Type header indicates markdown.
  */
-function isMarkdownContentType(headers: Record<string, string>): boolean {
-  const ct = (headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
-  return ct === "text/markdown";
+export function isMarkdownContentType(headers: Record<string, string>): boolean {
+  const ct = mediaType(headers);
+  return isMarkdownMediaType(ct);
 }
 
 // ---------------------------------------------------------------------------
@@ -102,24 +105,26 @@ export async function checkMarkdownNegotiation(
       check: {
         id,
         label,
-        status: "fail",
-        detail: "Could not reach product surface to test markdown negotiation",
+        status: "error",
+        detail: "Could not reach product surface to test markdown negotiation", data: { measured: false },
       },
       supported: false,
     };
   }
 
+  if (unmeasured(response)) return { check: { id, label, status: "error", detail: "Incomplete negotiation response" }, supported: false };
+
   const signals: string[] = [];
 
   // Signal 1: Does the response come back as markdown?
-  const markdownResponse = isMarkdownContentType(response.headers);
+  const markdownResponse = isMarkdownContentType(response.headers) && !!response.body.trim() && !looksLikeHtml(response.body);
   if (markdownResponse) {
-    signals.push("text/markdown response");
+    signals.push(mediaType(response.headers) + " response");
   }
 
   // Signal 2: x-markdown-tokens header
   const tokenHeader = response.headers["x-markdown-tokens"];
-  if (tokenHeader !== undefined) {
+  if (tokenHeader !== undefined && /^\d+$/.test(tokenHeader.trim())) {
     signals.push("x-markdown-tokens header");
   }
 
@@ -128,7 +133,7 @@ export async function checkMarkdownNegotiation(
   if (contentSignal) {
     const directives = parseContentSignal(contentSignal);
     const activeDirectives = AI_SIGNAL_KEYS.filter(
-      (key) => directives[key] !== undefined,
+      (key) => directives[key] === "yes",
     );
     if (activeDirectives.length > 0) {
       signals.push(`Content-Signal (${activeDirectives.join(", ")})`);
@@ -141,7 +146,7 @@ export async function checkMarkdownNegotiation(
         id,
         label,
         status: "fail",
-        detail: "No markdown content negotiation support detected",
+        detail: "No markdown content negotiation support detected", data: { measured: true },
       },
       supported: false,
     };
@@ -162,6 +167,7 @@ export async function checkMarkdownNegotiation(
       detail,
       data: {
         signals,
+        varyAccept: response.headers.vary?.split(",").some(value => ["accept", "*"].includes(value.trim().toLowerCase())) ?? false,
         markdownResponse,
         hasTokenHeader: tokenHeader !== undefined,
         contentSignal: contentSignal ?? null,

@@ -1,9 +1,12 @@
-import type { Check } from "../../core/types.js";
+import { looksLikeHtml } from "../../utils/html.js";
+import { unmeasured } from "./probe-evidence.js";
+import type { Check, HttpFailure, HttpResponse, HttpSuccess } from "../../core/types.js";
 import { httpGet } from "../../utils/http-client.js";
 
 export interface LlmsTxtResult {
   check: Check;
   body: string | null;
+  response?: HttpResponse;
 }
 
 export interface LlmsContentQuality {
@@ -11,18 +14,40 @@ export interface LlmsContentQuality {
   linkCount: number;
   hasApiReferences: boolean;
   lineCount: number;
+  hasSummary: boolean;
+}
+
+function failedFile(id: string, label: string, result: HttpFailure): Check {
+  const statusCode = result.response?.status ?? result.error.statusCode;
+  const measured = result.error.kind === "http_error" && (statusCode === 404 || statusCode === 410);
+  const data = { statusCode, errorKind: result.error.kind, measured };
+  if (measured) {
+    return { id, label, status: "fail", detail: "No " + label + " found", data };
+  }
+  return { id, label, status: "error", data, detail: result.error.kind === "request_budget_exhausted"
+    ? label + " probe skipped: scan request budget exhausted"
+    : label + " could not be measured (" + (statusCode ? "HTTP " + statusCode : result.error.kind) + ")" };
+}
+
+function rejectedBody(id: string, label: string, result: HttpSuccess): Check | undefined {
+  if (unmeasured(result)) return { id, label, status: "error", detail: label + " could not be fully read", data: { measured: false } };
+  if (!result.body.trim()) return { id, label, status: "fail", detail: "No " + label + " found", data: { statusCode: result.status, measured: true } };
+  if (result.headers["content-type"]?.toLowerCase().includes("html") || looksLikeHtml(result.body)) {
+    return { id, label, status: "fail", detail: "No " + label + " found (HTML response)", data: { statusCode: result.status, measured: true } };
+  }
 }
 
 /**
  * Analyze llms.txt / llms-full.txt content for quality signals.
  */
 export function analyzeLlmsContent(body: string): LlmsContentQuality {
-  const sectionCount = (body.match(/^##\s+/gm) ?? []).length;
-  const linkCount = (body.match(/https?:\/\/\S+/g) ?? []).length;
+  const sectionCount = (body.match(/^##[ \t]+/gm) ?? []).length;
+  // Each part excludes "[", so scans from different link starts never overlap.
+  const linkCount = (body.match(/\[[^\[\]\n]{1,512}\]\([ \t]*<?[^)\s>\[]{1,2048}>?(?:[ \t][^)\n\[]{0,256})?\)/g) ?? []).length;
   const hasApiReferences =
-    /\b(api|endpoint|sdk|developer|integration|webhook|oauth|graphql|rest)\b/i.test(body);
+    /\b(api|endpoint|sdk|developer|integration|webhook|oauth|graphql|rest[ \t]+api)\b/i.test(body);
   const lineCount = body.split("\n").filter((l) => l.trim().length > 0).length;
-  return { sectionCount, linkCount, hasApiReferences, lineCount };
+  return { sectionCount, linkCount, hasApiReferences, lineCount, hasSummary: /^>[ \t]*\S/m.test(body) };
 }
 
 /**
@@ -36,35 +61,30 @@ export async function checkLlmsTxt(
   baseUrl: string,
   timeout?: number,
 ): Promise<LlmsTxtResult> {
+  const response = await httpGet(`${baseUrl}/llms.txt`, { timeout });
+  return { ...gradeLlmsIndex(response), response };
+}
+
+export function gradeLlmsIndex(result: HttpResponse): LlmsTxtResult {
   const id = "llms_txt";
   const label = "llms.txt";
 
-  const result = await httpGet(`${baseUrl}/llms.txt`, { timeout });
-
   if (!result.ok) {
-    if (result.error.kind === "request_budget_exhausted") {
-      return { check: { id, label, status: "error", detail: "llms.txt probe skipped: scan request budget exhausted" }, body: null };
-    }
-    return { check: { id, label, status: "fail", detail: "No llms.txt found" }, body: null };
+    return { check: failedFile(id, label, result), body: null };
   }
-
-  if (result.body.trim().length === 0) {
-    return { check: { id, label, status: "fail", detail: "No llms.txt found" }, body: null };
-  }
-
-  // Reject soft 404s: servers returning HTML instead of the actual file
-  const contentType = (result.headers["content-type"] ?? "").toLowerCase();
-  if (contentType.includes("text/html")) {
-    return { check: { id, label, status: "fail", detail: "No llms.txt found (HTML response)" }, body: null };
-  }
+  const rejected = rejectedBody(id, label, result);
+  if (rejected) return { check: rejected, body: null };
 
   const sizeBytes = new TextEncoder().encode(result.body).byteLength;
-  const firstLine = result.body.trim().split("\n")[0].trim();
+  const text = result.body.trimStart();
+  const newline = text.indexOf("\n");
+  const heading = (newline === -1 ? text : text.slice(0, newline)).trimEnd();
+  const firstLine = heading.length > 512 ? heading.slice(0, 511) + "…" : heading;
 
-  if (/^#\s+\S/.test(firstLine)) {
+  if (/^#\s+\S/.test(heading)) {
     const quality = analyzeLlmsContent(result.body);
 
-    if (quality.sectionCount === 0 && quality.linkCount === 0) {
+    if (quality.sectionCount === 0 || quality.linkCount === 0) {
       return {
         check: {
           id,
@@ -116,19 +136,9 @@ export async function checkLlmsFullTxt(
 
   const result = await httpGet(`${baseUrl}/llms-full.txt`, { timeout });
 
-  if (!result.ok && result.error.kind === "request_budget_exhausted") {
-    return { id, label, status: "error", detail: "llms-full.txt probe skipped: scan request budget exhausted" };
-  }
-
-  if (!result.ok || result.body.trim().length === 0) {
-    return { id, label, status: "fail", detail: "No llms-full.txt found" };
-  }
-
-  // Reject soft 404s: servers returning HTML instead of the actual file
-  const contentType = (result.headers["content-type"] ?? "").toLowerCase();
-  if (contentType.includes("text/html")) {
-    return { id, label, status: "fail", detail: "No llms-full.txt found (HTML response)" };
-  }
+  if (!result.ok) return failedFile(id, label, result);
+  const rejected = rejectedBody(id, label, result);
+  if (rejected) return rejected;
 
   const sizeBytes = new TextEncoder().encode(result.body).byteLength;
   const quality = analyzeLlmsContent(result.body);

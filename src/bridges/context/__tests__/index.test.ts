@@ -20,7 +20,7 @@ function makeCtx(overrides?: Partial<ScanContext["shared"]>): ScanContext {
   return {
     url: "https://example.com", domain: "example.com", baseUrl: "https://example.com",
     options: { timeout: 5000 },
-    shared: { openApiDetected: false, openApiSpec: null, llmsTxtBody: null, ...overrides },
+    shared: { pageBody: "", openApiDetected: false, openApiSpec: null, llmsTxtBody: null, ...overrides },
   };
 }
 
@@ -61,10 +61,11 @@ describe("runContextBridge", () => {
     // Spec-gated checks (auth_clarity, versioning) fail with no spec → 0pts, still counted.
     // Total: 4.5/16 = 28
     mockHttpGet.mockImplementation(async (url: string) => {
-      if (url.includes("/api")) return makeSuccess("", { "x-ratelimit-limit": "100" });
+      if (url.includes("/api")) return makeSuccess('{"service":"example"}', { "content-type": "application/json", "x-ratelimit-limit": "100" });
       return makeFailure(404);
     });
     const result = await runContextBridge(makeCtx());
+    expect(mockHttpGet.mock.calls.filter(([url]) => url === "https://example.com/api")).toHaveLength(1);
     expect(result.score).toBe(28);
     expect(result.scoreLabel).toBe("fail");
   });
@@ -72,6 +73,27 @@ describe("runContextBridge", () => {
   it("uses lower thresholds (>=60 pass, >=30 partial)", async () => {
     const result = await runContextBridge(makeCtx());
     expect(result.scoreLabel).toBe("fail"); // score 0 < 30
+  });
+
+  it("resolves a relative Terms link against the redirected homepage", async () => {
+    const result = await runContextBridge(makeCtx({ pageUrl: "https://example.com/en/", pageBody: '<a href="legal/terms">Terms</a>' }));
+    expect(result.checks.find(check => check.id === "context_tos_url")).toMatchObject({ status: "partial", data: { url: "https://example.com/en/legal/terms" } });
+  });
+
+  it("reads the homepage's Terms link from what Standards found in it", async () => {
+    const result = await runContextBridge(makeCtx({ pageBody: '<a href="/terms">Terms</a>', pageTermsUrl: "https://example.com/legal/terms" }));
+    expect(result.checks.find(check => check.id === "context_tos_url")).toMatchObject({ status: "partial", data: { source: "page", url: "https://example.com/legal/terms" } });
+  });
+
+  it("reports the security.txt contact that Standards read", async () => {
+    const securityTxtContact = { detail: "Contact info found in security.txt: mailto:sec@example.com", data: { email: "sec@example.com", url: null } };
+    const result = await runContextBridge(makeCtx({ securityTxtContact }));
+    expect(result.checks.find(check => check.id === "context_contact_info")).toMatchObject({ status: "partial", ...securityTxtContact });
+  });
+
+  it("withholds negative conclusions when terms and contact sources could not be read", async () => {
+    const result = await runContextBridge(makeCtx({ pageBody: undefined, securityTxtIncomplete: true }));
+    for (const id of ["context_tos_url", "context_contact_info"]) expect(result.checks.find(check => check.id === id)?.status).toBe("error");
   });
 
   it("returns durationMs >= 0", async () => {

@@ -1,11 +1,12 @@
+import type { SchemaWorkBudget } from "./schema-sources.js";
 import type { Check } from "../../core/types.js";
 import type { ParsedOpenApiSpec } from "./oas-types.js";
 import { collectOperations } from "./oas-types.js";
 
-export function checkOperationIds(spec: ParsedOpenApiSpec | undefined): Check {
+export function checkOperationIds(spec: ParsedOpenApiSpec | undefined, ops = collectOperations(spec), budget?: SchemaWorkBudget): Check {
+  budget?.charge(ops.length);
   const id = "schema_operation_ids";
   const label = "Operation IDs";
-  const ops = collectOperations(spec);
   const total = ops.length;
   if (total === 0) {
     return { id, label, status: "fail", detail: "No operations found in spec", data: { total: 0, missing: 0 } };

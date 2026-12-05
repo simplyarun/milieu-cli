@@ -1,47 +1,24 @@
 import type {
-  HttpResponse,
-  HttpSuccess,
-  HttpFailure,
+  ScanRequestSummary,
+  ScanOptions,
 } from "../core/types.js";
+import type { HttpFailure, HttpResponse, HttpSuccess } from "./http-types.js";
 import { validateDns, type DnsCache } from "./ssrf.js";
-import { parseHttpUrl, resolveRedirectUrl } from "./url.js";
+import { readBodyBytes, readBodyStream } from "./response-body.js";
+import { MAX_URL_LENGTH, parseHttpUrl, resolveRedirectUrl } from "./url.js";
 import { getVersion } from "../core/version.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { Agent, fetch as undiciFetch } from "undici";
 import type { Headers, RequestInit as UndiciRequestInit, Response } from "undici";
 import type { LookupFunction } from "node:net";
 
-/**
- * A DNS lookup that always resolves to `ip`, ignoring the hostname. Pins a
- * connection to the exact address that `validateDns` approved.
- */
-export function pinnedLookup(ip: string): LookupFunction {
-  const family = ip.includes(":") ? 6 : 4;
+/** Return only addresses from the validated DNS answer, including family fallback. */
+export function pinnedLookup(addresses: readonly string[]): LookupFunction {
+  const records = addresses.map(address => ({ address, family: address.includes(":") ? 6 : 4 }));
   return (_hostname, options, callback) => {
-    // Node's net.connect (Happy Eyeballs) calls lookup with { all: true } and
-    // expects an array of { address, family }; the single-address path expects
-    // a scalar. Satisfy both, or the pinned socket dies with "Invalid IP
-    // address: undefined" and every request fails.
-    if (options.all) {
-      callback(null, [{ address: ip, family }]);
-    } else {
-      callback(null, ip, family);
-    }
+    if (options.all) callback(null, records);
+    else callback(null, records[0].address, records[0].family);
   };
-}
-
-/**
- * Build an undici dispatcher that connects ONLY to the pre-validated IP.
- *
- * This closes the DNS-rebinding TOCTOU: without it, `fetch` performs its own
- * DNS resolution at connect time, so a low-TTL hostname could return a public
- * IP to `validateDns` and a private one (127.0.0.1, 169.254.169.254, …) to the
- * actual socket. Overriding `connect.lookup` pins the socket to the validated
- * address while undici keeps the original hostname for the Host header and TLS
- * SNI/certificate validation.
- */
-function pinnedDispatcher(ip: string): Agent {
-  return new Agent({ connect: { lookup: pinnedLookup(ip) } });
 }
 
 export interface HttpBytesSuccess extends Omit<HttpSuccess, "body"> {
@@ -74,9 +51,20 @@ export class RequestCoordinator {
     readonly maxRequests = 150,
   ) {}
 
-  acquire(): Promise<boolean> {
+  acquire(signal?: AbortSignal): Promise<boolean> {
     return new Promise((resolve) => {
-      this.waiting.push(resolve);
+      if (signal?.aborted) return resolve(false);
+      const complete = (granted: boolean) => {
+        signal?.removeEventListener("abort", abort);
+        resolve(granted);
+      };
+      const abort = () => {
+        const at = this.waiting.indexOf(complete);
+        if (at >= 0) this.waiting.splice(at, 1);
+        complete(false);
+      };
+      signal?.addEventListener("abort", abort, { once: true });
+      this.waiting.push(complete);
       this.drain();
     });
   }
@@ -101,7 +89,25 @@ export class RequestCoordinator {
   }
 }
 
-interface ScanRequestContext { dnsCache: DnsCache; coordinator: RequestCoordinator }
+interface ScanRequestContext {
+  dnsCache: DnsCache;
+  coordinator: RequestCoordinator;
+  timeoutMs: number;
+  deadlineMs?: number;
+  registryLookup: boolean;
+  signal?: AbortSignal;
+  agents: Map<string, Agent>;
+}
+interface BridgeTransport {
+  get: typeof httpGet;
+  bytes: typeof httpGetBytes;
+}
+const bridgeTransport = new AsyncLocalStorage<BridgeTransport>();
+
+export function runWithBridgeTransport<T>(transport: BridgeTransport, callback: () => T): T {
+  return bridgeTransport.run(transport, callback);
+}
+
 const scanRequestContext = new AsyncLocalStorage<ScanRequestContext>();
 
 /** Clamp a configured limit to a positive integer, or fall back to the default. */
@@ -112,35 +118,58 @@ function sanitizeLimit(value: number | undefined, fallback: number): number {
 }
 
 export function runWithScanRequestContext<T>(
-  options: { maxConcurrency?: number; maxRequests?: number },
+  options: ScanOptions,
   callback: () => Promise<T>,
 ): Promise<T> {
+  const agents = new Map<string, Agent>();
+  const lifetime = new AbortController();
+  const signal = options.signal ? AbortSignal.any([lifetime.signal, options.signal]) : lifetime.signal;
   return scanRequestContext.run({
+    agents,
+    signal,
+    deadlineMs: options.deadlineMs,
+    registryLookup: options.registryLookup ?? true,
     dnsCache: new Map(),
+    timeoutMs: sanitizeLimit(options.timeout, DEFAULT_OPTIONS.timeout),
     coordinator: new RequestCoordinator(
       sanitizeLimit(options.maxConcurrency, 8),
       sanitizeLimit(options.maxRequests, 150),
     ),
-  }, callback);
+  }, async () => {
+    try {
+      return await callback();
+    } finally {
+      lifetime.abort();
+      await Promise.all(Array.from(agents.values(), agent => agent.destroy()));
+    }
+  });
 }
 
 /** Request stats for the current scan context, or null outside one. */
-export function getScanRequestStats(): { started: number; denied: number } | null {
+export function getScanRequestStats(): ScanRequestSummary | null {
   const context = scanRequestContext.getStore();
   if (!context) return null;
-  return { started: context.coordinator.startedCount, denied: context.coordinator.deniedCount };
+  const { timeoutMs, coordinator } = context;
+  return { timeoutMs, ...(context.deadlineMs && { deadlineMs: context.deadlineMs }), registryLookup: context.registryLookup, maxConcurrency: coordinator.maxConcurrency, maxRequests: coordinator.maxRequests,
+    started: coordinator.startedCount, denied: coordinator.deniedCount };
 }
 
 /** Options for httpGet (also supports POST despite the name) */
 export interface HttpGetOptions {
+  /** Cancel this probe while retaining the scan-wide deadline. */
+  signal?: AbortSignal;
   /** HTTP method (default: "GET") */
   method?: "GET" | "HEAD" | "POST";
   /** Per-request timeout in milliseconds (default: 10000) */
   timeout?: number;
+  /** Set false for a single bounded attempt. */
+  retry?: boolean;
   /** Maximum number of redirects to follow (default: 5) */
   maxRedirects?: number;
   /** Maximum response body size in bytes (default: 5MB) */
   maxBodyBytes?: number;
+  /** Keep up to maxBodyBytes for probes that inspect complete rejection bodies. Other probes capture at most 64 KiB. */
+  captureFullErrorBody?: boolean;
   /** Scan-scoped DNS cache -- caller creates and reuses across requests */
   dnsCache?: DnsCache;
   /** Custom headers to merge with defaults */
@@ -158,132 +187,40 @@ const DEFAULT_OPTIONS = {
   maxBodyBytes: 5 * 1024 * 1024,
 };
 
-const USER_AGENT = `milieu-cli/${getVersion()}`;
+const USER_AGENT = `milieu-cli/${getVersion()} (+https://github.com/simplyarun/milieu-cli)`;
 
 // ---------------------------------------------------------------------------
 // Error classification
 // ---------------------------------------------------------------------------
 
 function classifyFetchError(error: unknown, url: string): HttpFailure {
+  if (error instanceof DOMException && error.name === "AbortError") {
+    return { ok: false, error: { kind: "cancelled", message: "Request cancelled", url } };
+  }
   // AbortSignal.timeout produces DOMException with name "TimeoutError"
   if (error instanceof DOMException && error.name === "TimeoutError") {
     return { ok: false, error: { kind: "timeout", message: "Request timed out", url } };
   }
 
-  if (error instanceof TypeError && error.cause) {
-    const cause = error.cause as { code?: string };
-
-    switch (cause.code) {
-      case "ENOTFOUND":
-        return { ok: false, error: { kind: "dns", message: `DNS resolution failed for ${url}`, url } };
-      case "ECONNREFUSED":
-        return { ok: false, error: { kind: "connection_refused", message: "Connection refused", url } };
-      case "CERT_HAS_EXPIRED":
-      case "DEPTH_ZERO_SELF_SIGNED_CERT":
-      case "UNABLE_TO_VERIFY_LEAF_SIGNATURE":
-      case "ERR_TLS_CERT_ALTNAME_INVALID":
-        return { ok: false, error: { kind: "ssl_error", message: `SSL error: ${cause.code}`, url } };
-      default:
-        break;
+  const cause = error instanceof Error && error.cause ? error.cause : error;
+  const code = typeof cause === "object" && cause !== null && "code" in cause ? cause.code : undefined;
+  if (typeof code === "string") {
+    if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
+      return { ok: false, error: { kind: "dns", message: `DNS resolution failed (${code})`, url } };
     }
+    if (code === "ECONNREFUSED") return { ok: false, error: { kind: "connection_refused", message: "Connection refused", url } };
+    if (/^(ETIMEDOUT|UND_ERR_(CONNECT|HEADERS|BODY)_TIMEOUT)$/.test(code)) {
+      return { ok: false, error: { kind: "timeout", message: `Request timed out (${code})`, url } };
+    }
+    if (/^(ECONNRESET|ECONNABORTED|EHOSTUNREACH|EHOSTDOWN|ENETUNREACH|ENETDOWN|EADDRNOTAVAIL|EPIPE|UND_ERR_SOCKET)$/.test(code)) {
+      return { ok: false, error: { kind: "network_error", message: `Connection failed (${code})`, url } };
+    }
+    if (/^(CERT_|UNABLE_TO_|ERR_TLS_|ERR_SSL_)|SELF_SIGNED_CERT|^EPROTO$/.test(code)) {
+      return { ok: false, error: { kind: "ssl_error", message: `TLS error: ${code}`, url } };
+    }
+    return { ok: false, error: { kind: "unknown", message: `${String(error)} (${code})`, url } };
   }
-
   return { ok: false, error: { kind: "unknown", message: String(error), url } };
-}
-
-// ---------------------------------------------------------------------------
-// Streaming body reader
-// ---------------------------------------------------------------------------
-
-/**
- * Read response body as a string, stopping early when maxBytes is reached
- * or timeoutMs elapses.
- *
- * Uses the response body ReadableStream for chunk-by-chunk reading,
- * cancelling the stream once the byte limit is exceeded. This prevents
- * downloading multi-megabyte responses when only the first portion is needed.
- *
- * The timeoutMs parameter provides a hard deadline for body reading,
- * independent of the fetch AbortSignal (which may not propagate to
- * body stream reads in all Node.js versions). When the timeout fires,
- * the reader is cancelled and whatever data was collected is returned.
- */
-async function readBodyStream(
-  response: Response,
-  maxBytes: number,
-  timeoutMs?: number,
-): Promise<string> {
-  const stream = response.body;
-  if (!stream) return "";
-
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-
-  // Hard timeout: cancel the reader directly if body reading stalls
-  const timeoutId = timeoutMs
-    ? setTimeout(() => { reader.cancel().catch(() => {}); }, timeoutMs)
-    : undefined;
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      totalBytes += value.length;
-      if (totalBytes > maxBytes) {
-        // Keep only what fits within the limit
-        const excess = totalBytes - maxBytes;
-        chunks.push(value.subarray(0, value.length - excess));
-        break;
-      }
-      chunks.push(value);
-    }
-  } catch {
-    // reader.read() throws when stream is cancelled (timeout or network error).
-    // Return whatever data was collected so far.
-  } finally {
-    if (timeoutId) clearTimeout(timeoutId);
-    try { await reader.cancel(); } catch { /* stream may already be closed */ }
-  }
-
-  const decoder = new TextDecoder();
-  let body = "";
-  for (const chunk of chunks) {
-    body += decoder.decode(chunk, { stream: true });
-  }
-  body += decoder.decode(); // flush remaining multi-byte chars
-  return body;
-}
-
-async function readBodyBytes(
-  response: Response,
-  maxBytes: number,
-  timeoutMs: number,
-): Promise<Uint8Array | null> {
-  if (!response.body) return new Uint8Array();
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  let timedOut = false;
-  const timeoutId = setTimeout(() => {
-    timedOut = true;
-    void reader.cancel().catch(() => {});
-  }, timeoutMs);
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (timedOut) throw new DOMException("Body read timed out", "TimeoutError");
-      if (done) break;
-      totalBytes += value.length;
-      if (totalBytes > maxBytes) return null;
-      chunks.push(value);
-    }
-  } finally {
-    clearTimeout(timeoutId);
-    try { await reader.cancel(); } catch { /* already closed */ }
-  }
-  return Buffer.concat(chunks, totalBytes);
 }
 
 // ---------------------------------------------------------------------------
@@ -291,20 +228,7 @@ async function readBodyBytes(
 // ---------------------------------------------------------------------------
 
 function isBotProtected(status: number, headers: Record<string, string>): boolean {
-  const server = (headers["server"] ?? "").toLowerCase();
-
-  // Cloudflare 403 with server header or cf-ray
-  if (status === 403 && (server.includes("cloudflare") || headers["cf-ray"] !== undefined)) {
-    return true;
-  }
-
-  // 429 rate limit from any server
-  if (status === 429) return true;
-
-  // Cloudflare 503 challenge
-  if (status === 503 && server.includes("cloudflare")) return true;
-
-  return false;
+  return status === 429 || headers["cf-mitigated"]?.toLowerCase() === "challenge";
 }
 
 // ---------------------------------------------------------------------------
@@ -328,10 +252,14 @@ interface FetchInternalOptions {
   timeout: number;
   maxRedirects: number;
   maxBodyBytes: number;
+  captureFullErrorBody?: boolean;
   dnsCache: DnsCache;
   headers: Record<string, string>;
   body?: string;
   coordinator: RequestCoordinator;
+  signal?: AbortSignal;
+  retry?: boolean;
+  publicProductRead?: boolean;
 }
 
 async function fetchOnce(url: string, options: FetchInternalOptions, binary?: false): Promise<HttpResponse>;
@@ -356,27 +284,36 @@ async function fetchOnce(
   for (let hop = 0; hop <= options.maxRedirects; hop++) {
     // SSRF pre-flight at every hop
     const hostname = new URL(currentUrl).hostname;
-    const ssrfResult = await validateDns(hostname, options.dnsCache);
+    const ssrfResult = await validateDns(hostname, options.dnsCache, {
+      signal: options.signal, publicOnly: options.publicProductRead,
+    });
+    if (options.signal?.aborted) return classifyFetchError(options.signal.reason, currentUrl);
     if (!ssrfResult.safe) {
-      // Distinguish DNS failure from SSRF block
-      const kind = ssrfResult.error.startsWith("DNS resolution failed")
-        ? "dns" as const
-        : "ssrf_blocked" as const;
-      return { ok: false, error: { kind, message: ssrfResult.error, url: currentUrl } };
+      return { ok: false, error: { kind: ssrfResult.reason, message: ssrfResult.error, url: currentUrl } };
     }
 
-    const granted = await options.coordinator.acquire();
+    const granted = await options.coordinator.acquire(options.signal);
     if (!granted) {
+      if (options.signal?.aborted) return classifyFetchError(options.signal.reason, currentUrl);
       return { ok: false, error: { kind: "request_budget_exhausted", message: "Scan request budget exhausted", url: currentUrl } };
     }
-    // Pin the connection to the IP validateDns just approved (SSRF hardening).
-    const dispatcher = pinnedDispatcher(ssrfResult.ip);
+    const pool = scanRequestContext.getStore()?.agents;
+    const poolKey = JSON.stringify([new URL(currentUrl).origin, ssrfResult.addresses, options.timeout]);
+    let dispatcher = pool?.get(poolKey);
+    let response: Response | undefined;
     try {
+      if (options.signal?.aborted) return classifyFetchError(options.signal.reason, currentUrl);
+      if (!dispatcher) {
+        dispatcher = new Agent({ connect: { lookup: pinnedLookup(ssrfResult.addresses), timeout: options.timeout, autoSelectFamily: true } });
+        pool?.set(poolKey, dispatcher);
+      }
+      const hopTimeout = AbortSignal.timeout(options.timeout);
+      const signal = options.signal ? AbortSignal.any([options.signal, hopTimeout]) : hopTimeout;
       const init: UndiciRequestInit = {
         method: options.method,
         // Manual redirects: required for SSRF re-validation at each hop and redirect chain tracking
         redirect: "manual",
-        signal: AbortSignal.timeout(options.timeout),
+        signal,
         headers,
         dispatcher,
         // POST body (only sent on first request, not on redirects)
@@ -385,7 +322,18 @@ async function fetchOnce(
           : {}),
       };
       // The fetch implementation and dispatcher must share Undici's handler contract.
-      const response = await undiciFetch(currentUrl, init);
+      response = await undiciFetch(currentUrl, init);
+
+      // A Journey needs only the observed status of a rejection. Never
+      // follow its Location or consume its error body. Generic CDN headers
+      // alone do not establish that a challenge blocked the operation.
+      if (options.publicProductRead) {
+        const blocked = response.status === 429 || response.headers.get("cf-mitigated")?.toLowerCase() === "challenge";
+        if (blocked || response.status < 200 || response.status >= 300) {
+          return { ok: false, error: { kind: blocked ? "bot_protected" : "http_error",
+            message: `HTTP ${response.status}`, statusCode: response.status, url: currentUrl } };
+        }
+      }
 
       // Only follow redirect statuses, and only for GET and HEAD requests.
       if (response.status >= 300 && response.status < 400) {
@@ -397,17 +345,22 @@ async function fetchOnce(
           };
         }
         const resolved = resolveRedirectUrl(location, currentUrl);
+        // A direct-only read was answered by this redirect. Where the scan declines to follow a redirect it would
+        // otherwise follow, past a chain's limit or to a target too long to request, the answer is unknown.
+        const answered = options.maxRedirects === 0 && { statusCode: response.status };
         if (!resolved.ok) {
           return {
             ok: false,
-            error: { kind: "http_error", message: `Invalid redirect: ${resolved.error}`, statusCode: response.status, url: currentUrl },
+            error: resolved.tooLong
+              ? { kind: "http_error", message: `Redirect URL too long (max ${MAX_URL_LENGTH})`, ...answered, url: currentUrl }
+              : { kind: "http_error", message: `Invalid redirect: ${resolved.error}`, statusCode: response.status, url: currentUrl },
           };
         }
 
         if (redirects.length >= options.maxRedirects) {
           return {
             ok: false,
-            error: { kind: "http_error", message: `Too many redirects (max ${options.maxRedirects})`, url: currentUrl },
+            error: { kind: "http_error", message: `Too many redirects (max ${options.maxRedirects})`, ...answered, url: currentUrl },
           };
         }
 
@@ -424,29 +377,18 @@ async function fetchOnce(
       // Convert headers
       const headerRecord = headersToRecord(response.headers);
 
-      // For a non-2xx response we're about to reject, keep the actual response
-      // (status/headers/body) for auth legibility and rate-limit checks.
-      const captureResponse = async () => ({
-        status: response.status,
-        headers: headerRecord,
-        body: options.method === "HEAD" ? "" : await readBodyStream(response, options.maxBodyBytes, options.timeout),
-      });
-
-      // Bot protection detection
-      if (isBotProtected(response.status, headerRecord)) {
+      const blocked = isBotProtected(response.status, headerRecord);
+      if (blocked || response.status >= 400) {
+        const limit = options.captureFullErrorBody ? options.maxBodyBytes : Math.min(options.maxBodyBytes, 64 * 1024);
+        const captured = options.method === "HEAD" ? { body: "" } : await readBodyStream(response, limit, signal);
         return {
           ok: false,
-          error: { kind: "bot_protected", message: "Bot protection detected", statusCode: response.status, url: currentUrl },
-          response: await captureResponse(),
-        };
-      }
-
-      // 4xx/5xx errors (non-bot)
-      if (response.status >= 400) {
-        return {
-          ok: false,
-          error: { kind: "http_error", message: `HTTP ${response.status} ${response.statusText}`, statusCode: response.status, url: currentUrl },
-          response: await captureResponse(),
+          error: {
+            kind: blocked ? "bot_protected" : "http_error",
+            message: blocked ? "Bot protection detected" : `HTTP ${response.status} ${response.statusText}`,
+            statusCode: response.status, url: currentUrl,
+          },
+          response: { status: response.status, headers: headerRecord, ...captured },
         };
       }
 
@@ -469,26 +411,34 @@ async function fetchOnce(
       if (contentLength && parseInt(contentLength, 10) > options.maxBodyBytes) {
         return {
           ok: false,
-          error: { kind: "body_too_large", message: `Response body exceeds ${options.maxBodyBytes} bytes`, url: currentUrl },
+          error: { kind: "body_too_large", message: `Response body exceeds ${options.maxBodyBytes} bytes`, url: currentUrl,
+            statusCode: response.status },
         };
       }
 
       // Stream body with early cancellation at maxBodyBytes and hard timeout
       if (binary) {
-        const bytes = await readBodyBytes(response, options.maxBodyBytes, options.timeout);
+        let bytes: Uint8Array | null;
+        try {
+          bytes = await readBodyBytes(response, options.maxBodyBytes, signal);
+        } catch (error) {
+          if (!options.publicProductRead) throw error;
+          return {ok: false, error: { kind: signal.aborted ? "timeout" : "unknown",
+            statusCode: response.status, message: "Body read interrupted", url: currentUrl }};
+        }
         if (bytes === null) {
-          return { ok: false, error: { kind: "body_too_large", message: `Response body exceeds ${options.maxBodyBytes} bytes`, url: currentUrl } };
+          return { ok: false, error: { kind: "body_too_large", message: `Response body exceeds ${options.maxBodyBytes} bytes`, url: currentUrl,
+            statusCode: response.status } };
         }
         return { ...base, body: bytes };
       }
-      return { ...base, body: await readBodyStream(response, options.maxBodyBytes, options.timeout) };
+      return { ...base, ...await readBodyStream(response, options.maxBodyBytes, signal) };
     } catch (err) {
       return classifyFetchError(err, currentUrl);
     } finally {
-      // Redirects and size checks can exit with a streaming response still in
-      // flight. Tear down this per-hop dispatcher before granting another slot.
       try {
-        await dispatcher.destroy();
+        if (response?.body && !response.body.locked) await response.body.cancel().catch(() => {});
+        if (!pool) await dispatcher?.destroy();
       } finally {
         options.coordinator.release();
       }
@@ -511,7 +461,7 @@ function isRetriable(result: HttpResponse | HttpBytesResponse): boolean {
 
   const { kind } = result.error;
   // Retry on timeout or connection_refused
-  if (kind === "timeout" || kind === "connection_refused") return true;
+  if (kind === "timeout" || kind === "connection_refused" || kind === "network_error") return true;
 
   // Retry on 5xx server errors
   if (kind === "http_error" && result.error.statusCode !== undefined && result.error.statusCode >= 500) {
@@ -530,7 +480,7 @@ async function fetchWithRetry(
 ): Promise<HttpResponse | HttpBytesResponse> {
   const result = await fetchOnce(url, options, binary);
 
-  if (isRetriable(result)) {
+  if (options.retry !== false && isRetriable(result)) {
     // Skip the retry when the budget cannot grant it — and never let a
     // denied retry mask the genuine first-attempt failure, which may drive
     // scan-abort decisions (e.g. connection_refused).
@@ -538,7 +488,17 @@ async function fetchWithRetry(
       return result;
     }
     // Wait 2 seconds before retry
-    await new Promise((r) => setTimeout(r, 2000));
+    if (options.signal?.aborted) return result;
+    await new Promise<void>(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        options.signal?.removeEventListener("abort", done);
+        resolve();
+      };
+      const timer = setTimeout(done, 2000);
+      options.signal?.addEventListener("abort", done, { once: true });
+    });
+    if (options.signal?.aborted) return classifyFetchError(options.signal.reason, url);
     const retry = await fetchOnce(url, options, binary);
     if (!retry.ok && retry.error.kind === "request_budget_exhausted") {
       return result;
@@ -566,11 +526,13 @@ export async function httpGet(
   url: string,
   options?: Partial<HttpGetOptions>,
 ): Promise<HttpResponse> {
+  const remote = bridgeTransport.getStore();
+  if (remote) return remote.get(url, options);
+  const context = scanRequestContext.getStore();
   const method = options?.method ?? DEFAULT_OPTIONS.method;
-  const timeout = options?.timeout ?? DEFAULT_OPTIONS.timeout;
+  const timeout = options?.timeout ?? context?.timeoutMs ?? DEFAULT_OPTIONS.timeout;
   const maxRedirects = options?.maxRedirects ?? DEFAULT_OPTIONS.maxRedirects;
   const maxBodyBytes = options?.maxBodyBytes ?? DEFAULT_OPTIONS.maxBodyBytes;
-  const context = scanRequestContext.getStore();
   const dnsCache = options?.dnsCache ?? context?.dnsCache ?? new Map();
   const coordinator = options?.coordinator ?? context?.coordinator ?? new RequestCoordinator(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
   const headers: Record<string, string> = {
@@ -590,9 +552,12 @@ export async function httpGet(
     timeout,
     maxRedirects,
     maxBodyBytes,
+    captureFullErrorBody: options?.captureFullErrorBody,
     dnsCache,
     headers,
     body: options?.body,
+    retry: options?.retry ?? method !== "POST",
+    signal: options?.signal && context?.signal ? AbortSignal.any([options.signal, context.signal]) : options?.signal ?? context?.signal,
     coordinator,
   });
 
@@ -609,10 +574,12 @@ export async function httpGet(
 /** Binary counterpart for internal consumers such as compressed sitemaps. */
 export async function httpGetBytes(
   url: string,
-  options?: Partial<HttpGetOptions>,
+  options?: Partial<HttpGetOptions> & { signal?: AbortSignal; retry?: boolean; publicProductRead?: boolean },
 ): Promise<HttpBytesResponse> {
+  const remote = bridgeTransport.getStore();
+  if (remote) return remote.bytes(url, options);
   const context = scanRequestContext.getStore();
-  const timeout = options?.timeout ?? DEFAULT_OPTIONS.timeout;
+  const timeout = options?.timeout ?? context?.timeoutMs ?? DEFAULT_OPTIONS.timeout;
   const maxRedirects = options?.maxRedirects ?? DEFAULT_OPTIONS.maxRedirects;
   const maxBodyBytes = options?.maxBodyBytes ?? DEFAULT_OPTIONS.maxBodyBytes;
   const dnsCache = options?.dnsCache ?? context?.dnsCache ?? new Map();
@@ -621,6 +588,8 @@ export async function httpGetBytes(
   const start = performance.now();
   const result = await fetchWithRetry(url, {
     method: "GET", timeout, maxRedirects, maxBodyBytes, dnsCache, coordinator, headers,
+    retry: options?.retry, publicProductRead: options?.publicProductRead,
+    signal: options?.signal && context?.signal ? AbortSignal.any([options.signal, context.signal]) : options?.signal ?? context?.signal,
   }, true);
   if (result.ok) return { ...result, durationMs: Math.round(performance.now() - start) };
   return result;

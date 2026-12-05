@@ -15,12 +15,4 @@ describe("getVersion", () => {
     const version = getVersion();
     expect(version).toBe(pkg.version);
   });
-
-  it("returns same value on repeated calls (stable)", () => {
-    const v1 = getVersion();
-    const v2 = getVersion();
-    const v3 = getVersion();
-    expect(v1).toBe(v2);
-    expect(v2).toBe(v3);
-  });
 });

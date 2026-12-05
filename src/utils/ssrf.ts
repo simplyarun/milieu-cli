@@ -1,13 +1,13 @@
 import dns from "node:dns/promises";
 import net from "node:net";
 
-/** Scan-scoped DNS cache: hostname -> resolved IP */
-export type DnsCache = Map<string, string>;
+/** Scan-scoped DNS cache: hostname -> validated addresses */
+export type DnsCache = Map<string, readonly string[]>;
 
 /** SSRF validation result -- discriminated union */
 export type SsrfResult =
-  | { safe: true; ip: string }
-  | { safe: false; error: string; ip?: string };
+  | { safe: true; addresses: readonly string[] }
+  | { safe: false; reason: "dns" | "timeout" | "cancelled" | "ssrf_blocked"; error: string };
 
 // BlockList compares address bytes. Its IPv4 rules also match IPv4-mapped
 // IPv6 addresses in either dotted or hexadecimal notation.
@@ -21,6 +21,7 @@ for (const [address, prefix] of [
   blocked.addSubnet(address, prefix, "ipv4");
   // The well-known NAT64 prefix embeds an IPv4 destination in the low 32 bits.
   blocked.addSubnet(`64:ff9b::${address}`, 96 + prefix, "ipv6");
+  blocked.addSubnet(`::ffff:0:${address}`, 96 + prefix, "ipv6");
 }
 for (const [address, prefix] of [
   ["::", 96],           // Unspecified, loopback and IPv4-compatible addresses
@@ -41,56 +42,91 @@ export function isPrivateIp(ip: string): boolean {
   return blocked.check(ip, "ipv6");
 }
 
-function validateAddress(ip: string): SsrfResult {
-  if (!net.isIP(ip)) return { safe: false, error: "DNS resolution failed: invalid address" };
-  if (isPrivateIp(ip)) {
-    return { safe: false, error: `Hostname resolves to private address ${ip}`, ip };
-  }
-  return { safe: true, ip };
+// Journeys accepts public unicast destinations only. Keep the scanner's
+// historical address policy intact for existing scan callers.
+const nonPublic = new net.BlockList();
+for (const [address, prefix] of [
+  ["192.0.0.0", 24], ["192.0.2.0", 24], ["192.88.99.0", 24],
+  ["198.51.100.0", 24], ["203.0.113.0", 24],
+] as const) nonPublic.addSubnet(address, prefix, "ipv4");
+for (const [address, prefix] of [
+  ["2001::", 23], ["2001:db8::", 32], ["3fff::", 20],
+] as const) nonPublic.addSubnet(address, prefix, "ipv6");
+const globalV6 = new net.BlockList();
+globalV6.addSubnet("2000::", 3, "ipv6");
+
+/** Stricter public-unicast rule used only by Journey case and DNS validation. */
+export function isNonPublicIp(ip: string): boolean {
+  if (!net.isIP(ip)) return false;
+  const family = net.isIPv4(ip) ? "ipv4" : "ipv6";
+  return isPrivateIp(ip) || nonPublic.check(ip, family) ||
+    (family === "ipv6" && !globalV6.check(ip, "ipv6"));
 }
 
-/**
- * Validate that a hostname does not resolve to a private/reserved IP.
- *
- * - Reuses cached hostname lookups for the duration of a scan
- * - Skips DNS if hostname is already an IP literal
- * - Resolves ALL addresses and rejects if ANY is private
- * - Caches the first resolved IP on success
- * - Uses a 3-second DNS deadline
- */
+function validateAddresses(addresses: readonly string[], publicOnly = false): SsrfResult {
+  if (!addresses.length || addresses.some(ip => !net.isIP(ip))) {
+    return { safe: false, reason: "dns", error: "DNS resolution failed: no valid addresses" };
+  }
+  if (addresses.some(publicOnly ? isNonPublicIp : isPrivateIp)) {
+    return { safe: false, reason: "ssrf_blocked", error: "Hostname resolves to a restricted address" };
+  }
+  return { safe: true, addresses };
+}
+
+const pending = new WeakMap<DnsCache, Map<string, Promise<string[]>>>();
+
+function resolveAddresses(hostname: string, cache: DnsCache): Promise<string[]> {
+  let lookups = pending.get(cache);
+  if (!lookups) {
+    lookups = new Map();
+    pending.set(cache, lookups);
+  }
+  const existing = lookups.get(hostname);
+  if (existing) return existing;
+  let timer: NodeJS.Timeout;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new DOMException("DNS lookup timed out", "TimeoutError")), 3000);
+  });
+  const lookup = Promise.race([dns.lookup(hostname, { all: true }), timeout])
+    .then(records => records.map(record => record.address))
+    .finally(() => {
+      clearTimeout(timer);
+      lookups.delete(hostname);
+    });
+  lookups.set(hostname, lookup);
+  return lookup;
+}
+
+/** Validate all records for every caller, including cache hits with a stricter policy. */
 export async function validateDns(
   hostname: string,
   cache: DnsCache,
+  options?: { signal?: AbortSignal; publicOnly?: boolean },
 ): Promise<SsrfResult> {
-  // URL.hostname encloses IPv6 literals in brackets. A literal is the
-  // socket destination even when a cached DNS entry happens to exist.
-  const literal = hostname.startsWith("[") && hostname.endsWith("]")
-    ? hostname.slice(1, -1)
-    : hostname;
-  if (net.isIP(literal)) return validateAddress(literal);
-
-  const cached = cache.get(hostname);
-  if (cached !== undefined) return validateAddress(cached);
-
-  let timer: NodeJS.Timeout | undefined;
+  const signal = options?.signal;
+  let abort: (() => void) | undefined;
   try {
-    const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("DNS lookup timed out")), 3000);
-    });
-    const records = await Promise.race([dns.lookup(hostname, { all: true }), deadline]);
-    if (records.length === 0) return { safe: false, error: "DNS resolution failed: no addresses" };
-
-    for (const record of records) {
-      const result = validateAddress(record.address);
-      if (!result.safe) return result;
+    signal?.throwIfAborted();
+    const literal = hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+    if (net.isIP(literal)) return validateAddresses([literal], options?.publicOnly);
+    const cached = cache.get(hostname);
+    if (cached) return validateAddresses(cached, options?.publicOnly);
+    const lookup = resolveAddresses(hostname, cache);
+    const addresses = signal ? await Promise.race([lookup, new Promise<never>((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+    })]) : await lookup;
+    const result = validateAddresses(addresses, options?.publicOnly);
+    if (result.safe) cache.set(hostname, addresses);
+    return result;
+  } catch (error) {
+    if (signal?.aborted && !(error instanceof DOMException && error.name === "TimeoutError")) {
+      return { safe: false, reason: "cancelled", error: "DNS validation cancelled" };
     }
-    const ip = records[0].address;
-    cache.set(hostname, ip);
-    return { safe: true, ip };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return { safe: false, error: `DNS resolution failed: ${message}` };
+    const message = error instanceof Error ? error.message : String(error);
+    const reason = error instanceof DOMException && error.name === "TimeoutError" ? "timeout" : "dns";
+    return { safe: false, reason, error: `DNS resolution failed: ${message}` };
   } finally {
-    clearTimeout(timer);
+    if (abort) signal?.removeEventListener("abort", abort);
   }
 }

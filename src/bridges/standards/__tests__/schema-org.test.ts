@@ -1,25 +1,10 @@
 import { describe, it, expect } from "vitest";
 import { checkSchemaOrg } from "../schema-org.js";
 import { checkJsonLd } from "../json-ld.js";
-import type { Check } from "../../../core/types.js";
 
-// Helper to build a JSON-LD check result for testing
-function makeJsonLdCheck(status: "pass" | "fail", blocks?: Array<{ type: string | string[]; context: unknown }>): Check {
-  if (status === "pass" && blocks) {
-    return {
-      id: "json_ld",
-      label: "JSON-LD Structured Data",
-      status: "pass",
-      detail: `${blocks.length} JSON-LD block(s) found`,
-      data: { blocks },
-    };
-  }
-  return {
-    id: "json_ld",
-    label: "JSON-LD Structured Data",
-    status: "fail",
-    detail: "No JSON-LD structured data found",
-  };
+function makeJsonLdCheck(status: "pass" | "fail", blocks: Array<{ type: string | string[]; context: unknown }> = []) {
+  const nodes = blocks.map(block => ({ "@type": block.type, "@context": block.context }));
+  return checkJsonLd(status === "pass" ? `<script type="application/ld+json">${JSON.stringify(nodes)}</script>` : "");
 }
 
 describe("checkSchemaOrg", () => {
@@ -112,6 +97,33 @@ describe("checkSchemaOrg", () => {
     const result = checkSchemaOrg("", jsonLdCheck);
     expect(result.status).toBe("pass");
     expect(result.detail).toContain("Organization");
+  });
+
+  it("reads whitespace-separated Microdata URLs from actual elements", () => {
+    const html = `<!-- <i itemtype="https://schema.org/Ignore"></i> -->
+      <div itemtype="https://example.org/Noise https://schema.org/Person https://schema.org/Author"></div>`;
+    expect(checkSchemaOrg(html, makeJsonLdCheck("fail")).data?.types).toEqual(["Person", "Author"]);
+  });
+
+  it("finds Schema.org in later graph nodes after the diagnostic sample is full", () => {
+    const graph = Array.from({ length: 40 }, (_, i) => ({ "@type": "Item" + i }));
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": { "@vocab": "https://example.org/", label: "https://example.org/label" },
+      "@graph": [...graph, { "@context": "https://schema.org", "@type": "Product" }],
+    })}</script>`;
+    const check = checkJsonLd(html);
+    expect(check.data).toMatchObject({ blockCount: 41, truncated: true });
+    expect(check.data?.blocks).toHaveLength(32);
+    expect(check.data?.blocks[0].context).toEqual({ "@vocab": "https://example.org/" });
+    expect(checkSchemaOrg(html, check)).toMatchObject({ status: "pass", data: { types: ["Product"] } });
+  });
+
+  it("is unmeasured when the only JSON-LD block was too large to inspect", () => {
+    const dense = `<script type="application/ld+json">{"@context":"https://schema.org","@type":"Product","x":[${"{},".repeat(250_000)}{}]}</script>`;
+    // The block may hold the types.
+    expect(checkSchemaOrg(dense, checkJsonLd(dense))).toMatchObject({ status: "error", detail: "JSON-LD block too large to inspect" });
+    const microdata = '<div itemscope itemtype="https://schema.org/Organization"></div>' + dense;
+    expect(checkSchemaOrg(microdata, checkJsonLd(microdata))).toMatchObject({ status: "pass", data: { types: ["Organization"], sources: ["microdata"] } });
   });
 
   it("integrates with real checkJsonLd output", () => {

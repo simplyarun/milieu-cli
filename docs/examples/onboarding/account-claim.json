@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "kind": "grounded_answer",
+  "id": "cairn-account-claim",
+  "prompt": "Who must claim a persistent Cairn Ledger workspace? Give the role.",
+  "startPath": "/docs/account-claim.html",
+  "targets": {
+    "manual": {
+      "docsOrigin": "https://cairn-docs.example.com",
+      "releaseId": "guide-v1",
+      "fixtureId": "cairn-onboarding-v1"
+    }
+  },
+  "scope": {
+    "docsPathPrefixes": [
+      "/docs/"
+    ]
+  },
+  "expect": {
+    "sourcePath": "/docs/account-claim.html",
+    "disposition": "answer",
+    "value": "Workspace owner",
+    "excerpt": "The Workspace owner must claim a persistent workspace by confirming the invitation."
+  }
+}

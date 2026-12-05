@@ -1,23 +1,20 @@
-import { green, red, yellow } from "./colors.js";
+import type { CheckStatus } from "../core/types.js";
+import { dim, green, red, yellow } from "./colors.js";
 
-/**
- * Return a colored status symbol for verbose check display.
- *
- * pass    -> green checkmark
- * partial -> yellow warning
- * fail    -> red x
- * error   -> red x
- */
-export function statusSymbol(
-  status: "pass" | "partial" | "fail" | "error",
-): string {
+/** Pipes retain UTF-8. The Linux console and older Windows consoles have limited glyph sets. */
+export function asciiTerminal(): boolean {
+  if (process.env.TERM === "linux") return true;
+  if (!process.stdout.isTTY) return false;
+  return process.env.TERM === "dumb" ||
+    (process.platform === "win32" && !process.env.WT_SESSION && !process.env.TERM_PROGRAM && !process.env.TERM);
+}
+
+export function statusSymbol(status: CheckStatus): string {
+  const ascii = asciiTerminal();
   switch (status) {
-    case "pass":
-      return green("\u2714");
-    case "partial":
-      return yellow("\u26A0");
-    case "fail":
-    case "error":
-      return red("\u2718");
+    case "pass": return green(ascii ? "+" : "✔");
+    case "partial": return yellow(ascii ? "!" : "⚠");
+    case "fail": return red(ascii ? "x" : "✘");
+    case "error": return dim("? unmeasured");
   }
 }

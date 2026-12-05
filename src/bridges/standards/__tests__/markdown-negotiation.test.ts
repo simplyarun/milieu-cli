@@ -131,10 +131,10 @@ describe("checkMarkdownNegotiation", () => {
     expect(result.supported).toBe(false);
   });
 
-  it("returns fail when request fails", async () => {
+  it("is unmeasured when a request times out", async () => {
     mockHttpGet.mockResolvedValue(makeFail());
     const result = await checkMarkdownNegotiation("https://example.com");
-    expect(result.check.status).toBe("fail");
+    expect(result.check.status).toBe("error");
     expect(result.supported).toBe(false);
   });
 
@@ -162,8 +162,7 @@ describe("checkMarkdownNegotiation", () => {
     );
     const result = await checkMarkdownNegotiation("https://example.com");
     expect(result.check.status).toBe("partial");
-    // Both directives are present (even if ai-train=no, it's still a signal)
-    expect(result.check.data?.signals).toContain("Content-Signal (ai-train, search)");
+    expect(result.check.data?.signals).toContain("Content-Signal (search)");
   });
 
   it("passes timeout option to httpGet", async () => {
@@ -188,10 +187,10 @@ describe("checkMarkdownNegotiation", () => {
     expect(result.check.data?.contentSignal).toBe("ai-train=yes");
   });
 
-  it("stores null contentSignal when header absent", async () => {
+  it("records a measured failure when all signals are absent", async () => {
     mockHttpGet.mockResolvedValue(makeSuccess());
     const result = await checkMarkdownNegotiation("https://example.com");
-    expect(result.check.data).toBeUndefined(); // fail case has no data
+    expect(result.check.data).toEqual({ measured: true });
   });
 });
 
@@ -205,4 +204,16 @@ describe("checkMarkdownNegotiation under request-budget exhaustion", () => {
     expect(result.check.status).toBe("error");
     expect(result.supported).toBe(false);
   });
+});
+
+it("accepts a Markdown representation with an HTML banner under the legacy media type", async () => {
+  mockHttpGet.mockResolvedValue(makeSuccess({
+    headers: { "content-type": "text/x-markdown" },
+    body: '<p align="center">Documentation</p>\n\n# API guide\nEndpoint details.',
+  }));
+  expect(await checkMarkdownNegotiation("https://example.com")).toMatchObject({ supported: true, check: { status: "pass" } });
+});
+it("rejects a nonnumeric token header on an HTML response", async () => {
+  mockHttpGet.mockResolvedValue(makeSuccess({ headers: { "content-type": "text/html", "x-markdown-tokens": "unknown" } }));
+  expect((await checkMarkdownNegotiation("https://example.com")).check.status).toBe("fail");
 });

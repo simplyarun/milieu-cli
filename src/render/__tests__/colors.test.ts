@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 
 const ANSI_REGEX =
-  // eslint-disable-next-line no-control-regex
   /[\u001b\u009b][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><]/;
 
 function hasAnsi(text: string): boolean {
@@ -17,6 +16,16 @@ describe("color functions (default, colors enabled)", () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+  });
+
+  it("honors changes to color settings after import", async () => {
+    const { green } = await import("../colors.js");
+    vi.stubEnv("FORCE_COLOR", "0");
+    expect(green("ready")).toBe("ready");
+    vi.stubEnv("FORCE_COLOR", "1");
+    expect(hasAnsi(green("ready"))).toBe(true);
+    vi.stubEnv("NO_COLOR", "1");
+    expect(green("ready")).toBe("ready");
   });
 
   it("green() returns string containing ANSI codes", async () => {

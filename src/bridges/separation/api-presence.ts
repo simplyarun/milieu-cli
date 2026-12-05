@@ -1,109 +1,50 @@
-import type { Check, ContentSource } from "../../core/types.js";
+import { parseReference } from "../../utils/url.js";
+import type { Check } from "../../core/types.js";
+import { HOME_LINKS_SIZE, isMarkdownSource, markdownLinks, relatedHost, sourceDocument, urlSample, type DiscoverySource } from "./published-routes.js";
 
-/** API-related response headers that indicate an API backend */
 const API_HEADERS = [
-  "x-ratelimit-limit",
-  "x-ratelimit-remaining",
-  "x-ratelimit-reset",
-  "x-request-id",
-  "x-api-key",
-  "x-api-version",
-  "ratelimit-limit",
-  "ratelimit-remaining",
-  "ratelimit-reset",
+  "x-ratelimit-limit", "x-ratelimit-remaining", "x-ratelimit-reset", "x-api-key", "x-api-version",
+  "ratelimit", "ratelimit-limit", "ratelimit-remaining", "ratelimit-reset",
 ];
 
-/**
- * Scan for <a> tags with hrefs containing API-related paths.
- * Matches /api/ followed by a slash, dot, or word boundary.
- * Does NOT match /developer/ (that belongs to the developer-docs check).
- */
-function scanApiLinks(html: string): string[] {
-  const links: string[] = [];
-  const regex = /<a\s[^>]*href=["']([^"']*\/api(?:\/|\.|\b)[^"']*)["']/gi;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(html)) !== null) {
-    const href = match[1];
-    if (!links.includes(href)) links.push(href);
-  }
-  return links;
-}
-
-/**
- * Scan for Markdown links containing API-related paths.
- * Matches [text](url) where url contains /api/ followed by a slash, dot, or word boundary.
- */
-function scanApiLinksMarkdown(text: string): string[] {
-  const links: string[] = [];
-  const regex = /\[[^\]]*\]\(([^)]*\/api(?:\/|\.|\b)[^)]*)\)/g;
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(text)) !== null) {
-    const href = match[1];
-    if (!links.includes(href)) links.push(href);
-  }
-  return links;
-}
-
-/**
- * Detect API presence via multiple signals across content sources.
- *
- * Five signal sources:
- * 1. OpenAPI spec detected by Bridge 2 (boolean from ctx.shared.openApiDetected)
- * 2. GraphQL endpoint detected by Bridge 2 (boolean from ctx.shared.graphqlDetected)
- * 3. API-related response headers (X-RateLimit-*, X-Request-Id, etc.)
- * 4. HTML links containing /api/ paths (scanned from all content sources)
- * 5. Markdown links containing /api/ paths (scanned from all content sources)
- *
- * Pure function -- no HTTP calls.
- */
 export function checkApiPresence(
   openApiDetected: boolean,
-  sources: ContentSource[],
+  sources: DiscoverySource[],
   headers: Record<string, string>,
   graphqlDetected = false,
+  baseUrl = "https://source.invalid/",
 ): Check {
   const id = "api_presence";
   const label = "API Presence";
-
   const signals: string[] = [];
-
-  // Signal 1: OpenAPI spec detected by Bridge 2
   if (openApiDetected) signals.push("OpenAPI spec");
-
-  // Signal 2: GraphQL endpoint detected by Bridge 2
   if (graphqlDetected) signals.push("GraphQL endpoint");
+  const apiHeaders = API_HEADERS.filter(name => headers[name]?.trim());
+  if (apiHeaders.length) signals.push(`API headers (${apiHeaders.join(", ")})`);
 
-  // Signal 2: API-related response headers
-  const apiHeaders = API_HEADERS.filter((h) => headers[h] !== undefined);
-  if (apiHeaders.length > 0)
-    signals.push(`API headers (${apiHeaders.join(", ")})`);
-
-  // Signal 3 & 4: HTML and Markdown links to API-related paths
-  const apiLinks: string[] = [];
-  for (const { content } of sources) {
-    for (const link of scanApiLinks(content)) {
-      if (!apiLinks.includes(link)) apiLinks.push(link);
-    }
-    for (const link of scanApiLinksMarkdown(content)) {
-      if (!apiLinks.includes(link)) apiLinks.push(link);
+  const site = new URL(baseUrl);
+  const apiLinks = new Set<string>();
+  // Markdown links are resolved where they stand, and a relative one under a long page URL records that URL's length:
+  // 20,000 of them in an llms.txt of 220 KB once held 160 MB. Links past this many characters are not read.
+  let room = HOME_LINKS_SIZE;
+  function record(url: URL | null) {
+    if (!url || !["http:", "https:"].includes(url.protocol) || !relatedHost(url, site) ||
+        !/^\/api(?:\/|\.|$)/i.test(url.pathname) || url.username || url.password) return;
+    const link = url.origin === site.origin ? url.pathname : url.origin + url.pathname;
+    if (!apiLinks.has(link) && (room -= link.length + 64) >= 0) apiLinks.add(link);
+  }
+  for (const source of sources) {
+    if (isMarkdownSource(source)) {
+      for (const match of markdownLinks(source.content)) {
+        if (room < 0) break;
+        record(parseReference(match[2], source.url ?? baseUrl));
+      }
+    } else {
+      for (const url of (source.document ?? sourceDocument({ ...source, url: source.url ?? baseUrl })).links) record(url);
     }
   }
-  if (apiLinks.length > 0) signals.push("API links found");
-
-  if (signals.length === 0) {
-    return {
-      id,
-      label,
-      status: "fail",
-      detail: "No API presence signals detected",
-    };
-  }
-
-  return {
-    id,
-    label,
-    status: "pass",
-    detail: `API presence detected: ${signals.join(", ")}`,
-    data: { signals, apiLinks, apiHeaders },
-  };
+  if (apiLinks.size) signals.push("API links found");
+  return signals.length
+    ? { id, label, status: "pass", detail: "API presence detected: " + signals.join(", "), data: { signals, ...urlSample("apiLinks", apiLinks), apiHeaders } }
+    : { id, label, status: "fail", detail: "No API presence signals detected" };
 }

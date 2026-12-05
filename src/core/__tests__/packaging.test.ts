@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { createRequire } from "node:module";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -17,11 +17,6 @@ const pkg = require("../../../package.json") as {
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 const projectRoot = resolve(__dirname, "..", "..", "..");
 const distDir = join(projectRoot, "dist");
-// The two tests below inspect build output. On a fresh checkout `dist/` may
-// not exist yet (`npm test` has no build step), so they skip rather than fail
-// with ENOENT. `npm run build && npm test` exercises them fully.
-const hasDist = existsSync(distDir);
-
 /**
  * Recursively walk a directory and return all file paths.
  */
@@ -40,10 +35,10 @@ function walkDir(dir: string): string[] {
 }
 
 describe("packaging", () => {
-  it("has exactly 4 runtime dependencies", () => {
-    // undici backs SSRF connection pinning (see SECURITY.md); the rest are CLI/render.
+  it("ships the scanner and terminal runtime dependencies", () => {
+    // js-yaml parses OpenAPI documents; undici pins connections to validated addresses.
     const deps = Object.keys(pkg.dependencies).sort();
-    expect(deps).toEqual(["chalk", "commander", "ora", "undici"]);
+    expect(deps).toEqual(["chalk", "commander", "js-yaml", "ora", "parse5", "undici"]);
   });
 
   it("is ESM-only", () => {
@@ -60,7 +55,7 @@ describe("packaging", () => {
   });
 
   it("has files whitelist", () => {
-    expect(pkg.files).toContain("dist");
+    expect(pkg.files).toEqual(expect.arrayContaining(["dist", "docs/journeys.md", "docs/journey-qualification.md", "docs/examples/onboarding"]));
   });
 
   it("has bin entries without a ./ prefix (npm >=11 strips ./-prefixed bins)", () => {
@@ -70,18 +65,18 @@ describe("packaging", () => {
     expect(pkg.bin["milieu-cli"]).toBe("dist/cli/index.js");
   });
 
-  it.skipIf(!hasDist)("CLI entry has shebang", () => {
+  it("CLI entry has shebang", () => {
     const cliEntryPath = join(distDir, "cli", "index.js");
     const firstLine = readFileSync(cliEntryPath, "utf-8").split("\n")[0];
     expect(firstLine).toBe("#!/usr/bin/env node");
   });
 
-  it("has prepublishOnly script", () => {
-    expect(pkg.scripts.prepublishOnly).toBeDefined();
-    expect(typeof pkg.scripts.prepublishOnly).toBe("string");
+  it("builds the shipped files once through prepack", () => {
+    expect(pkg.scripts.prepack).toBe("npm run build");
+    expect(pkg.scripts.prepublishOnly).toBeUndefined();
   });
 
-  it.skipIf(!hasDist)("dist contains no test files", () => {
+  it("dist contains no test files", () => {
     const allPaths = walkDir(distDir);
 
     const testDirs = allPaths.filter((p) => p.includes("__tests__"));

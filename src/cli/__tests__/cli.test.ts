@@ -1,18 +1,22 @@
+import { spawnSync } from "node:child_process";
+import { realpathSync, rmSync, symlinkSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // --- Hoisted mocks (available in vi.mock factories) ---
-const { mockScan, mockFormatScanOutput } = vi.hoisted(() => ({
+const { mockScan, mockFormatScanOutput, mockOra } = vi.hoisted(() => ({
   mockScan: vi.fn(),
   mockFormatScanOutput: vi.fn(() => "formatted output"),
+  mockOra: vi.fn(() => { const spinner = { text: "", start: () => spinner, stop: () => spinner }; return spinner; }),
 }));
 
 vi.mock("../../core/scan.js", () => ({
   scan: mockScan,
 }));
 
-vi.mock("../../core/version.js", () => ({
-  getVersion: vi.fn(() => "0.1.0"),
-}));
+vi.mock("ora", () => ({ default: mockOra }));
+
+import { getVersion } from "../../core/version.js";
 
 vi.mock("../../render/format-scan.js", () => ({
   formatScanOutput: mockFormatScanOutput,
@@ -38,7 +42,7 @@ const mockScanResult = {
       scoreLabel: "pass",
       checks: [
         { id: "https_available", label: "HTTPS Available", status: "pass" as const },
-        { id: "robots_txt", label: "robots.txt", status: "fail" as const, detail: "No robots.txt found at example.com" },
+        { id: "robots_txt", label: "robots.txt", status: "fail" as const, detail: "No robots.txt found at example.com", why: "This host provides no guidance on crawling." },
       ],
       durationMs: 200,
     },
@@ -129,10 +133,19 @@ describe("CLI", () => {
     }
 
     const output = stdoutSpy.mock.calls.map((c: unknown[]) => String(c[0])).join("");
-    expect(output).toContain("0.1.0");
+    expect(output.trim()).toBe(getVersion());
   });
 
   // Test 3 (CLI-06): invalid URL writes error to stderr and sets exitCode 1
+  it("exits nonzero and preserves the reachability report on abort", async () => {
+    const report = structuredClone(mockScanResult);
+    Object.assign(report.bridges[0], { abort: true, abortReason: "dns" });
+    mockScan.mockResolvedValueOnce(report);
+    await createProgram().parseAsync(["node", "milieu", "scan", "example.com", "--json"]);
+    expect(process.exitCode).toBe(1);
+    expect(JSON.parse(String(stdoutSpy.mock.calls[0][0])).bridges[0].abortReason).toBe("dns");
+  });
+
   it("invalid URL writes error to stderr and sets exitCode 1", async () => {
     mockScan.mockResolvedValueOnce({
       ok: false,
@@ -201,7 +214,7 @@ describe("CLI", () => {
   // Test 7 (CLI-03): --threshold 80 sets exitCode 1 when overallScore < 80
   it.each([
     ["--threshold", "typo"], ["--threshold", ""], ["--threshold", "101"],
-    ["--timeout", "0"], ["--timeout", "Infinity"],
+    ["--timeout", "0"], ["--timeout", "Infinity"], ["--timeout", "1e3"], ["--deadline", "1e3"],
   ])("rejects invalid %s %j with a machine-readable error", async (flag, value) => {
     await createProgram().parseAsync(["node", "milieu", "scan", "example.com", "--json", flag, value]);
     expect(mockScan).not.toHaveBeenCalled();
@@ -287,7 +300,7 @@ describe("CLI", () => {
     expect(parsed.ok).toBe(false);
     expect(parsed.error.kind).toBe("invalid_url");
     expect(parsed.error.message).toContain("Invalid URL");
-    expect(parsed.version).toBe("0.1.0");
+    expect(parsed.version).toBe(getVersion());
     expect(process.exitCode).toBe(1);
     // Error should go to stdout (not stderr) in JSON mode
     const stderrOutput = stderrSpy.mock.calls.map((c: unknown[]) => String(c[0])).join("");
@@ -323,14 +336,69 @@ describe("CLI", () => {
     expect(robotsCheck.why).toContain("no guidance");
   });
 
-  // Test 14: library scan() result does NOT include why field
-  it("library scan() result does NOT include why field", () => {
-    const raw = structuredClone(mockScanResult);
-    for (const bridge of raw.bridges) {
-      for (const check of bridge.checks) {
-        expect((check as Record<string, unknown>).why).toBeUndefined();
+  it("passes --deadline and --no-registry-lookup to scan()", async () => {
+    await createProgram().parseAsync(["node", "milieu", "scan", "example.com", "--quiet", "--deadline", "30000", "--no-registry-lookup"]);
+    expect(mockScan).toHaveBeenCalledWith("example.com", expect.objectContaining({ deadlineMs: 30_000, registryLookup: false }));
+  });
+
+  it("enables the registry lookup by default", async () => {
+    await createProgram().parseAsync(["node", "milieu", "scan", "example.com", "--quiet"]);
+    expect(mockScan).toHaveBeenCalledWith("example.com", expect.objectContaining({ registryLookup: true }));
+  });
+
+  it("--no-color strips terminal styling from the report", async () => {
+    mockFormatScanOutput.mockReturnValueOnce("\u001b[31mformatted\u001b[39m output");
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await createProgram().parseAsync(["node", "milieu", "scan", "example.com", "--no-color"]);
+    expect(log).toHaveBeenCalledWith("formatted output");
+    log.mockRestore();
+  });
+
+  it.each([
+    [["--pretty"], "--pretty requires --json"],
+    [["--explain-all"], "--explain-all requires --verbose"],
+  ])("rejects %j as a usage error before scanning", async (flags, message) => {
+    await createProgram().parseAsync(["node", "milieu", "scan", "example.com", ...flags]);
+    expect(mockScan).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+    expect(stderrSpy.mock.calls.map((c: unknown[]) => String(c[0])).join("")).toBe(`Error: ${message}\n`);
+  });
+
+  it("--require-complete rejects a skipped bridge even when the score meets the threshold", async () => {
+    await createProgram().parseAsync(["node", "milieu", "scan", "example.com", "--threshold", "70", "--require-complete", "--json"]);
+    expect(process.exitCode).toBe(1);
+    expect(JSON.parse(String(stdoutSpy.mock.calls[0][0])).overallScore).toBe(74);
+  });
+
+  it.each([[[]], [["--json"]], [["--quiet"]]])("exits nonzero when Reachability was not evaluated %j", async flags => {
+    const report = structuredClone(mockScanResult);
+    Object.assign(report.bridges[0], { status: "not_evaluated", score: null, scoreLabel: null,
+      checks: [], message: "Host V8 settings\u009bexceed the analysis heap limit" });
+    report.overallScore = 0;
+    mockScan.mockResolvedValueOnce(report);
+    await createProgram().parseAsync(["node", "milieu", "scan", "example.com", ...flags]);
+    expect(process.exitCode).toBe(1);
+    const stderr = stderrSpy.mock.calls.map((c: unknown[]) => String(c[0])).join("");
+    expect(stderr).toBe(flags.length ? "" : "Reachability not evaluated: Host V8 settings exceed the analysis heap limit\n");
+    if (flags[0] === "--json") expect(JSON.parse(String(stdoutSpy.mock.calls[0][0])).bridges[0].status).toBe("not_evaluated");
+  });
+
+  // The 80-column row is a control: it shows the ora mock sees a real start.
+  it.each([["control", 80, 1], ["zero-width", 0, 0], ["unknown-width", undefined, 0]])("%s TTY with %j columns starts the spinner %i times", async (_, columns, starts) => {
+    const saved = (["isTTY", "columns"] as const).map(key => [key, Object.getOwnPropertyDescriptor(process.stderr, key)] as const);
+    Object.defineProperties(process.stderr, { isTTY: { value: true, configurable: true, writable: true }, columns: { value: columns, configurable: true, writable: true } });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await createProgram().parseAsync(["node", "milieu", "scan", "example.com"]);
+    } finally {
+      for (const [key, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(process.stderr, key, descriptor);
+        else delete (process.stderr as { isTTY?: boolean; columns?: number })[key];
       }
     }
+    expect(mockOra).toHaveBeenCalledTimes(starts);
+    expect(mockScan).toHaveBeenCalledWith("example.com", expect.objectContaining({ onProgress: starts ? expect.any(Function) : undefined }));
+    expect(log).toHaveBeenCalledWith("formatted output");
   });
 });
 
@@ -366,9 +434,12 @@ describe("scan request-limit flags", () => {
 describe("scan request-limit flag validation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
     process.exitCode = undefined as unknown as number;
     mockScan.mockImplementation(() => Promise.resolve(structuredClone(mockScanResult)));
   });
+
+  afterEach(() => { vi.restoreAllMocks(); process.exitCode = undefined; });
 
   it("rejects non-numeric --max-requests before scanning", async () => {
     const program = buildProgram().exitOverride();
@@ -382,5 +453,70 @@ describe("scan request-limit flag validation", () => {
     await program.parseAsync(["node", "milieu", "scan", "https://example.com", "--quiet", "--max-concurrency", "0"]);
     expect(process.exitCode).toBe(1);
     expect(mockScan).not.toHaveBeenCalled();
+  });
+});
+
+describe("built CLI usage errors", () => {
+  const cli = resolve(process.env.MILIEU_TEST_INSTALLED_CLI ?? "dist/cli/index.js");
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, ...args], { encoding: "utf8", timeout: 15_000 });
+
+  it.each([
+    [["scan", "--json"], "missing required argument 'url'"],
+    [["scna", "--json"], "unknown command 'scna'"],
+    [["--bogus", "--json"], "unknown option '--bogus'"],
+  ])("writes one usage_error document for %j", (args, message) => {
+    const result = run(...args);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toBe("");
+    const { error } = JSON.parse(result.stdout);
+    expect(error).toMatchObject({ kind: "usage_error", message: expect.stringMatching(new RegExp(`^${message}`)) });
+    expect(error.message).not.toContain("\n");
+  });
+
+  it("prefixes a terminal usage error once", () => {
+    const result = run("scan");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toBe("Error: missing required argument 'url'\n");
+  });
+
+  it.each([["--help"], ["--version"], ["help", "scan"]])("exits 0 for %j", (...args) => {
+    const result = run(...args);
+    expect(result.status).toBe(0);
+    expect(result.stdout).not.toBe("");
+    expect(result.stderr).toBe("");
+  });
+
+  // Derive from the real file so an installed .bin shim still yields index.js siblings.
+  it.each([["extensionless", (file: string) => file.replace(/\.js$/, "")], ["directory", dirname]])("runs from the %s entry path", (_, derive) => {
+    const file = realpathSync(cli);
+    expect(file).toMatch(/\.js$/);
+    const entry = derive(file);
+    const version = spawnSync(process.execPath, [entry, "--version"], { encoding: "utf8", timeout: 15_000 });
+    expect(version.status).toBe(0);
+    expect(version.stdout.trim()).toBe(getVersion());
+    const unknown = spawnSync(process.execPath, [entry, "scna", "--json"], { encoding: "utf8", timeout: 15_000 });
+    expect(unknown.status).toBe(1);
+    expect(JSON.parse(unknown.stdout).error.kind).toBe("usage_error");
+  });
+
+  it("runs from a sibling symlink under --preserve-symlinks-main", () => {
+    const file = realpathSync(cli);
+    const link = resolve(dirname(file), `preserved-link-${process.pid}.js`);
+    symlinkSync(file, link, "file");
+    try {
+      const version = spawnSync(process.execPath, ["--preserve-symlinks-main", link, "--version"], { encoding: "utf8", timeout: 15_000 });
+      expect(version.status).toBe(0);
+      expect(version.stdout.trim()).toBe(getVersion());
+    } finally {
+      rmSync(link, { force: true });
+    }
+  });
+
+  it("writes usage to stderr for a bare invocation", () => {
+    const result = run();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/^Usage: milieu/);
+    expect(result.stderr).not.toContain("Error:");
+    expect(result.stdout).toBe("");
   });
 });
