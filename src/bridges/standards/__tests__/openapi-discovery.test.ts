@@ -637,7 +637,7 @@ describe("OpenAPI discovery across redirects", () => {
   it("spends no more than the three candidate slots when the twin's standard paths fill what is left", async () => {
     serve({ [origin + "/"]: () => html(naming(["/openapi.json", "/swagger.json", "/a/openapi.json", "/b/openapi.json"]), www + "/", origin + "/") });
     await checkOpenApi(origin);
-    expect(requested().filter(url => url.startsWith(www))).toEqual([www + "/a/openapi.json", www + "/b/openapi.json", www + "/openapi.json"]);
+    expect(requested().filter(url => new URL(url).origin === www)).toEqual([www + "/a/openapi.json", www + "/b/openapi.json", www + "/openapi.json"]);
   });
 
   it.each(["?v=1", "?"])("keeps a reference to the twin's standard path with the query %s in document order", async query => {
