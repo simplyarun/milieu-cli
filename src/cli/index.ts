@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import ora from "ora";
 import { Command, CommanderError } from "commander";
 import { realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
+import { clearLine, cursorTo } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { scan } from "../core/scan.js";
@@ -38,6 +38,24 @@ function reportJson(value: unknown, pretty = false): string {
 function numericFlag(value: unknown, decimal = false): number | undefined {
   if (value === undefined) return undefined;
   return typeof value === "string" && (decimal ? /^\d+(?:\.\d+)?$/ : /^\d+$/).test(value) ? Number(value) : NaN;
+}
+
+function startScanProgress(silent: boolean): ((stage: string) => void) | undefined {
+  const stream = process.stderr;
+  if (silent || !stream.isTTY || !(stream.columns > 0)) return;
+  if (process.env.CI !== undefined || process.env.TERM === "dumb") {
+    stream.write("- Scanning...\n");
+    return;
+  }
+
+  const update = (stage: string) => {
+    cursorTo(stream, 0);
+    clearLine(stream, 0);
+    // Stage labels are ASCII. Leave the last column free to avoid line wrapping.
+    if (stage) stream.write(stage.slice(0, Math.max(0, (stream.columns ?? 0) - 1)));
+  };
+  update("Scanning...");
+  return update;
 }
 
 export function buildProgram(): Command {
@@ -98,13 +116,12 @@ export function buildProgram(): Command {
           return writeFailure({ kind: "invalid_options", message: "--threshold requires a number between 0 and 100" }, jsonMode);
         }
 
-        // ora treats 0 columns as a real width and then loops forever clearing lines.
-        const spinner = jsonMode || quiet || !process.stderr.isTTY || !((process.stderr.columns ?? 0) > 0) ? undefined : ora({ text: "Scanning...", ...(opts.color === false && { color: false }) }).start();
+        const onProgress = startScanProgress(options.silent);
         let outcome;
         try {
-          outcome = await scan(url, { ...options, onProgress: spinner ? stage => { spinner.text = stage; } : undefined });
+          outcome = await scan(url, { ...options, onProgress });
         } finally {
-          spinner?.stop();
+          onProgress?.("");
         }
         if (!outcome.ok) {
           return writeFailure(outcome.error, jsonMode);

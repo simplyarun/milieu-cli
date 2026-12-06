@@ -83,9 +83,8 @@
     "chalk": "^6.0.1",
     "commander": "^15.1.0",
     "js-yaml": "5.5.0",
-    "ora": "^9.3.0",
     "parse5": "8.1.1",
-    "undici": "^8.13.1"
+    "undici": "8.14.1"
   },
   "publishConfig": {
     "access": "public",

@@ -38,7 +38,7 @@ describe("packaging", () => {
   it("ships the scanner and terminal runtime dependencies", () => {
     // js-yaml parses OpenAPI documents; undici pins connections to validated addresses.
     const deps = Object.keys(pkg.dependencies).sort();
-    expect(deps).toEqual(["chalk", "commander", "js-yaml", "ora", "parse5", "undici"]);
+    expect(deps).toEqual(["chalk", "commander", "js-yaml", "parse5", "undici"]);
   });
 
   it("is ESM-only", () => {

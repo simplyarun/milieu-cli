@@ -69,7 +69,8 @@ The following are **not** considered vulnerabilities for this project:
 - **Response parsing.** Milieu reads text, JSON, bounded YAML and HTML. Parsing HTML does not execute page scripts. Schema reference resolution stays within the inspected document.
 - **No secrets or credentials** — scan requests use public, unauthenticated resources
 - **No persistent storage** — scan keeps its request cache in memory
-- **Runtime dependencies.** The CLI uses `chalk`, `commander` and `ora`. The HTTP client uses `undici` for fetching and connection pinning. `js-yaml` reads YAML documents, and `parse5` parses HTML link evidence.
+- **Terminal output.** Milieu writes scan progress to stderr and uses `chalk` to format the report. Commander runs `scan` and `diff` as in-process callbacks. Neither command delegates to an external executable.
+- **HTTP and parsing.** The scanner uses `undici` for outbound requests, pinned connections and HTTP parsing. Milieu validates each destination itself. It imports the library APIs of `js-yaml` and `parse5` to read YAML and HTML.
 - **Registry discovery.** When direct OpenAPI discovery is unsuccessful, Milieu can send the scanned hostname to the public APIs.guru registry. Use `--no-registry-lookup` or `registryLookup: false` to keep that lookup disabled.
 - **Saved reports.** Raw scan JSON and detailed local comparisons can contain original URLs, response-derived text and internal resource names. The shareable Markdown renderer selects structured evidence and limits output size. Check any origins or resource names before posting publicly.
 - **No network listeners** — the tool is purely an outbound client; it never binds to a port

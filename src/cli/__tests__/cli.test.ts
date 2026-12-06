@@ -4,17 +4,14 @@ import { dirname, resolve } from "node:path";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 // --- Hoisted mocks (available in vi.mock factories) ---
-const { mockScan, mockFormatScanOutput, mockOra } = vi.hoisted(() => ({
+const { mockScan, mockFormatScanOutput } = vi.hoisted(() => ({
   mockScan: vi.fn(),
   mockFormatScanOutput: vi.fn(() => "formatted output"),
-  mockOra: vi.fn(() => { const spinner = { text: "", start: () => spinner, stop: () => spinner }; return spinner; }),
 }));
 
 vi.mock("../../core/scan.js", () => ({
   scan: mockScan,
 }));
-
-vi.mock("ora", () => ({ default: mockOra }));
 
 import { getVersion } from "../../core/version.js";
 
@@ -383,22 +380,39 @@ describe("CLI", () => {
     if (flags[0] === "--json") expect(JSON.parse(String(stdoutSpy.mock.calls[0][0])).bridges[0].status).toBe("not_evaluated");
   });
 
-  // The 80-column row is a control: it shows the ora mock sees a real start.
-  it.each([["control", 80, 1], ["zero-width", 0, 0], ["unknown-width", undefined, 0]])("%s TTY with %j columns starts the spinner %i times", async (_, columns, starts) => {
+  const clear = "\x1b[1G\x1b[2K";
+  const stageOutput = clear + "Scanning..." + clear + "Reachability" + clear;
+  it.each([
+    { name: "terminal", tty: true, columns: 80, expected: stageOutput },
+    { name: "plain terminal", tty: true, columns: 80, flag: "--no-color", expected: stageOutput },
+    { name: "narrow terminal", tty: true, columns: 5, expected: clear + "Scan" + clear + "Reac" + clear },
+    { name: "zero width", tty: true, columns: 0, expected: "" },
+    { name: "unknown width", tty: true, columns: undefined, expected: "" },
+    { name: "redirected stderr", tty: false, columns: 80, expected: "" },
+    { name: "quiet", tty: true, columns: 80, flag: "--quiet", expected: "" },
+    { name: "JSON", tty: true, columns: 80, flag: "--json", expected: "" },
+    { name: "CI terminal", tty: true, columns: 80, ci: "true", expected: "- Scanning...\n" },
+    { name: "dumb terminal", tty: true, columns: 80, term: "dumb", expected: "- Scanning...\n" },
+    { name: "scan error", tty: true, columns: 80, fail: true, expected: stageOutput + "Error: Invalid URL\n" },
+  ])("writes and clears scan progress for $name", async ({ tty, columns, flag, ci, term, fail, expected }) => {
     const saved = (["isTTY", "columns"] as const).map(key => [key, Object.getOwnPropertyDescriptor(process.stderr, key)] as const);
-    Object.defineProperties(process.stderr, { isTTY: { value: true, configurable: true, writable: true }, columns: { value: columns, configurable: true, writable: true } });
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    Object.defineProperties(process.stderr, { isTTY: { value: tty, configurable: true }, columns: { value: columns, configurable: true } });
+    vi.stubEnv("CI", ci);
+    vi.stubEnv("TERM", term ?? "xterm");
+    mockScan.mockImplementationOnce(async (_url, options) => {
+      options.onProgress?.("Reachability");
+      return fail ? { ok: false, error: { kind: "invalid_url", message: "Invalid URL" } } : structuredClone(mockScanResult);
+    });
     try {
-      await createProgram().parseAsync(["node", "milieu", "scan", "example.com"]);
+      await createProgram().parseAsync(["node", "milieu", "scan", "example.com", ...(flag ? [flag] : [])]);
+      expect(stderrSpy.mock.calls.map((call: unknown[]) => String(call[0])).join("")).toBe(expected);
     } finally {
+      vi.unstubAllEnvs();
       for (const [key, descriptor] of saved) {
         if (descriptor) Object.defineProperty(process.stderr, key, descriptor);
         else delete (process.stderr as { isTTY?: boolean; columns?: number })[key];
       }
     }
-    expect(mockOra).toHaveBeenCalledTimes(starts);
-    expect(mockScan).toHaveBeenCalledWith("example.com", expect.objectContaining({ onProgress: starts ? expect.any(Function) : undefined }));
-    expect(log).toHaveBeenCalledWith("formatted output");
   });
 });
 
