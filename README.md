@@ -55,6 +55,8 @@ npx milieu-cli journey demo
 
 `npx` fetches Milieu if needed. The demo then runs offline. Look for `catalog-quickstart / docs-missing`. The agent gets stuck because the guide omits `GET /v1/items`. The line `Direct API control: pass` tells you the endpoint works. Adding the missing instruction fixes the guide.
 
+[Star Milieu on GitHub](https://github.com/simplyarun/milieu-cli) to save it for your next API review, or [share this demo](https://github.com/simplyarun/milieu-cli#journeys) with a teammate.
+
 **Try it on your own product**
 
 1. Create a case with `npx milieu-cli journey init catalog.json --kind api_read`.
@@ -141,7 +143,7 @@ GPTBot and ClaudeBot collect training material. CCBot collects material for Comm
 For a one-off run, use `npx milieu-cli` as in the quick start. To use the same version for baseline scans, comparisons and CI, pin it in your project.
 
 ```sh
-npm install --save-dev --save-exact milieu-cli@0.4.0
+npm install --save-dev --save-exact milieu-cli@0.4.1
 ```
 
 After installation, `npx milieu-cli` uses the project’s copy. Commit the package manifest and lockfile, then run `npm ci` in CI. For a global install, use `npm install -g milieu-cli`. Both `milieu` and `milieu-cli` work as commands after installation.

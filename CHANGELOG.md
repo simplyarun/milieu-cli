@@ -4,6 +4,12 @@ All notable changes to milieu-cli are documented here. This project adheres to
 [Semantic Versioning](https://semver.org/). Pre-1.0, breaking changes bump the
 minor version.
 
+## 0.4.1 - 2026-12-05
+
+- Updated Commander to 15.1.0 and Chalk to 6.0.1. When a command receives too many positional arguments, its usage error now lists the values supplied.
+- The interactive Journeys demo now ends with a link to star Milieu on GitHub. The npm README also links to the demo so you can share it with a teammate.
+- For `milieu diff`, generate both scan reports with 0.4.1 so their scanner versions match.
+
 ## 0.4.0 - 2026-12-05
 
 - Journeys tests whether an agent can complete a documentation or API task. Start with `npx milieu-cli journey demo` for an offline example. Live runs support OpenAI and Ollama, save the evidence behind each assertion, and report the direct API check separately from the agent's result.
