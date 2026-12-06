@@ -136,7 +136,12 @@ export async function executeJourney(name: string, args: string[], opts: Options
       case "demo": {
         const demo = await runDemo();
         emit(demo, demo.runs.map(run => renderRun(run)).join("\n\n"), opts.json);
-        if (!demo.ok) process.exitCode = 2;
+        if (!demo.ok) {
+          process.exitCode = 2;
+        } else if (!opts.json && process.stdin.isTTY && process.stdout.isTTY && process.stderr.isTTY &&
+            process.env.CI === undefined && process.env.GITHUB_ACTIONS === undefined) {
+          process.stderr.write("Star Milieu for your next API review at https://github.com/simplyarun/milieu-cli\n");
+        }
         break;
       }
       case "init": {

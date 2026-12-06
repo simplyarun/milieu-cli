@@ -7,6 +7,7 @@ minor version.
 ## 0.4.1 - 2026-12-05
 
 - Updated Commander to 15.1.0 and Chalk to 6.0.1. When a command receives too many positional arguments, its usage error now lists the values supplied.
+- The interactive Journeys demo now ends with a link to star Milieu on GitHub. The npm README also links to the demo so you can share it with a teammate.
 - For `milieu diff`, generate both scan reports with 0.4.1 so their scanner versions match.
 
 ## 0.4.0 - 2026-12-05

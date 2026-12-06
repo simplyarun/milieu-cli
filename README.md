@@ -55,6 +55,8 @@ npx milieu-cli journey demo
 
 `npx` fetches Milieu if needed. The demo then runs offline. Look for `catalog-quickstart / docs-missing`. The agent gets stuck because the guide omits `GET /v1/items`. The line `Direct API control: pass` tells you the endpoint works. Adding the missing instruction fixes the guide.
 
+[Star Milieu on GitHub](https://github.com/simplyarun/milieu-cli) to save it for your next API review, or [share this demo](https://github.com/simplyarun/milieu-cli#journeys) with a teammate.
+
 **Try it on your own product**
 
 1. Create a case with `npx milieu-cli journey init catalog.json --kind api_read`.
