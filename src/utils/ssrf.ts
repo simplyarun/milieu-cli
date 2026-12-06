@@ -42,32 +42,11 @@ export function isPrivateIp(ip: string): boolean {
   return blocked.check(ip, "ipv6");
 }
 
-// Journeys accepts public unicast destinations only. Keep the scanner's
-// historical address policy intact for existing scan callers.
-const nonPublic = new net.BlockList();
-for (const [address, prefix] of [
-  ["192.0.0.0", 24], ["192.0.2.0", 24], ["192.88.99.0", 24],
-  ["198.51.100.0", 24], ["203.0.113.0", 24],
-] as const) nonPublic.addSubnet(address, prefix, "ipv4");
-for (const [address, prefix] of [
-  ["2001::", 23], ["2001:db8::", 32], ["3fff::", 20],
-] as const) nonPublic.addSubnet(address, prefix, "ipv6");
-const globalV6 = new net.BlockList();
-globalV6.addSubnet("2000::", 3, "ipv6");
-
-/** Stricter public-unicast rule used only by Journey case and DNS validation. */
-export function isNonPublicIp(ip: string): boolean {
-  if (!net.isIP(ip)) return false;
-  const family = net.isIPv4(ip) ? "ipv4" : "ipv6";
-  return isPrivateIp(ip) || nonPublic.check(ip, family) ||
-    (family === "ipv6" && !globalV6.check(ip, "ipv6"));
-}
-
-function validateAddresses(addresses: readonly string[], publicOnly = false): SsrfResult {
+function validateAddresses(addresses: readonly string[]): SsrfResult {
   if (!addresses.length || addresses.some(ip => !net.isIP(ip))) {
     return { safe: false, reason: "dns", error: "DNS resolution failed: no valid addresses" };
   }
-  if (addresses.some(publicOnly ? isNonPublicIp : isPrivateIp)) {
+  if (addresses.some(isPrivateIp)) {
     return { safe: false, reason: "ssrf_blocked", error: "Hostname resolves to a restricted address" };
   }
   return { safe: true, addresses };
@@ -97,26 +76,26 @@ function resolveAddresses(hostname: string, cache: DnsCache): Promise<string[]> 
   return lookup;
 }
 
-/** Validate all records for every caller, including cache hits with a stricter policy. */
+/** Validate all records for every caller, including cache hits. */
 export async function validateDns(
   hostname: string,
   cache: DnsCache,
-  options?: { signal?: AbortSignal; publicOnly?: boolean },
+  options?: { signal?: AbortSignal },
 ): Promise<SsrfResult> {
   const signal = options?.signal;
   let abort: (() => void) | undefined;
   try {
     signal?.throwIfAborted();
     const literal = hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
-    if (net.isIP(literal)) return validateAddresses([literal], options?.publicOnly);
+    if (net.isIP(literal)) return validateAddresses([literal]);
     const cached = cache.get(hostname);
-    if (cached) return validateAddresses(cached, options?.publicOnly);
+    if (cached) return validateAddresses(cached);
     const lookup = resolveAddresses(hostname, cache);
     const addresses = signal ? await Promise.race([lookup, new Promise<never>((_, reject) => {
       abort = () => reject(signal.reason);
       signal.addEventListener("abort", abort, { once: true });
     })]) : await lookup;
-    const result = validateAddresses(addresses, options?.publicOnly);
+    const result = validateAddresses(addresses);
     if (result.safe) cache.set(hostname, addresses);
     return result;
   } catch (error) {

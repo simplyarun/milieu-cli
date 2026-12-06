@@ -11,7 +11,6 @@ import { compareReports } from "../core/diff.js";
 import { validateScanOptions } from "../core/scan-options.js";
 import type { CliErrorKind } from "../core/types.js";
 import { getVersion } from "../core/version.js";
-import { addJourney } from "./journey-commands.js";
 import { readReport } from "./read-report.js";
 import { formatReportDiff } from "../render/format-diff.js";
 import { formatScanOutput } from "../render/format-scan.js";
@@ -161,7 +160,6 @@ export function buildProgram(): Command {
     });
 
   for (const command of [program, ...program.commands]) command.configureOutput({ outputError: () => {} }).exitOverride();
-  addJourney(program);
   return program;
 }
 
@@ -181,14 +179,9 @@ if (isMain) {
   } catch (error) {
     if (!(error instanceof CommanderError)) throw error;
     if (error.exitCode !== 0) {
-      if (process.argv[2] !== "journey") {
-        // Commander already wrote the usage text for a bare `milieu` or `milieu help <unknown command>`.
-        if (error.code === "commander.help") process.exitCode = error.exitCode;
-        else writeFailure({ kind: "usage_error", message: error.message.replace(/^error: /, "").replace(/\n/g, " ") }, process.argv.slice(2).includes("--json"));
-      } else {
-        const { writeJourneyError } = await import("../journey/cli.js");
-        writeJourneyError("INVALID_ARGUMENT", error.message, process.argv.slice(3).includes("--json"));
-      }
+      // Commander already wrote the usage text for a bare `milieu` or `milieu help <unknown command>`.
+      if (error.code === "commander.help") process.exitCode = error.exitCode;
+      else writeFailure({ kind: "usage_error", message: error.message.replace(/^error: /, "").replace(/\n/g, " ") }, process.argv.slice(2).includes("--json"));
     }
   }
 }

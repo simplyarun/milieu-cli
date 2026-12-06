@@ -89,4 +89,4 @@ jobs:
       - name: Exercise both installed binaries
         id: smoke
         shell: bash
-        run: node scripts/smoke-journey-package.ts candidate/*.tgz
+        run: node scripts/smoke-package.ts candidate/*.tgz
