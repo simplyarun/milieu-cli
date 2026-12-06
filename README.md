@@ -17,13 +17,12 @@ Use Node.js 22.19.0 or newer. Replace the example URL with your own public site.
 npx milieu-cli scan https://your-site.example
 ```
 
-You'll get a scored report showing what agents can discover about your product. Add `--verbose` to see the individual checks. No API key is required. To see what happens when an agent tries to use a product, try the [Journeys demo](#journeys).
+You'll get a scored report showing what agents can discover about your product. Add `--verbose` to see the individual checks. No API key is required. [Star Milieu on GitHub](https://github.com/simplyarun/milieu-cli) to save it for your next API review.
 
 ## Table of contents
 
 - [Quick start](#quick-start)
 - [What is milieu?](#what-is-milieu)
-- [Journeys](#journeys)
 - [The 5 Bridges](#the-5-bridges)
 - [Install](#install)
 - [CI/CD integration](#cicd-integration)
@@ -42,44 +41,6 @@ You'll get a scored report showing what agents can discover about your product. 
 Good design made products usable for humans. Good milieu design makes products usable for agents.
 
 milieu-cli measures this. It scans your product surface and tells you what AI agents can actually see.
-
-## Journeys
-
-**Can an agent follow your quickstart and retrieve its first catalog item?** A Journey tests a task like this against your docs and API. You define what success looks like. Milieu records the pages and responses the agent used and shows which checks passed or failed.
-
-**Try the demo.** Run a scripted agent through a sample quickstart.
-
-```sh
-npx milieu-cli journey demo
-```
-
-`npx` fetches Milieu if needed. The demo then runs offline. Look for `catalog-quickstart / docs-missing`. The agent gets stuck because the guide omits `GET /v1/items`. The line `Direct API control: pass` tells you the endpoint works. Adding the missing instruction fixes the guide.
-
-[Star Milieu on GitHub](https://github.com/simplyarun/milieu-cli) to save it for your next API review, or [share this demo](https://github.com/simplyarun/milieu-cli#journeys) with a teammate.
-
-**Try it on your own product**
-
-1. Create a case with `npx milieu-cli journey init catalog.json --kind api_read`.
-2. Edit `catalog.json`. Write the task in `prompt`. Point `targets.baseline` and `startPath` at your public test deployment and its starting page. Set the permitted paths in `scope` and the expected result in `expect`. Use synthetic data.
-3. With [Ollama set up](docs/journeys.md#run-with-a-model), replace `YOUR_MODEL` with an installed model name and run the case. Rerun it after a docs or API change to see whether the task still passes.
-
-```sh
-npx milieu-cli journey run catalog.json --target baseline --provider ollama --model YOUR_MODEL
-```
-
-| Journey command | Purpose and options |
-| --- | --- |
-| `demo` | Run scripted fixtures offline. |
-| `init <file> --kind <kind>` | Create a new case of kind `grounded_answer` or `api_read`. |
-| `validate <file>` | Check a case and its targets offline. |
-| `doctor` | Check setup. Supply `--provider`, `--model` and `--probe` to send a synthetic request. |
-| `run <file>` | Select `--target`, `--model` and either `--provider ollama` or `--provider openai`. Use `--repeat <n>` for 1 to 10 fresh attempts. The default is one. |
-| `inspect <report>` | Read a saved run. Add `--verbose` for its assertion and event trace. |
-| `compare <base> <candidate>` | Compare compatible reports. Add `--gate` to enforce the direct API control. |
-
-Every Journey command accepts `--json`. For example, `milieu journey run --help --json` returns a version 1 `journey_help` document with the help text in its `help` field. A live run with measured outcomes exits 0 even when an assertion fails. Ineligible comparisons, setup errors and entirely inconclusive runs exit 2. A gated direct-control regression exits 1. An interrupted live run exits 130 for SIGINT or 143 for SIGTERM.
-
-The [Journey guide](docs/journeys.md) covers case authoring and includes three credential-onboarding examples. The [maintainer qualification guide](docs/journey-qualification.md) covers fixture deployment, model runs and release checks.
 
 ## The 5 Bridges
 
@@ -143,7 +104,7 @@ GPTBot and ClaudeBot collect training material. CCBot collects material for Comm
 For a one-off run, use `npx milieu-cli` as in the quick start. To use the same version for baseline scans, comparisons and CI, pin it in your project.
 
 ```sh
-npm install --save-dev --save-exact milieu-cli@0.4.1
+npm install --save-dev --save-exact milieu-cli@0.5.0
 ```
 
 After installation, `npx milieu-cli` uses the project’s copy. Commit the package manifest and lockfile, then run `npm ci` in CI. For a global install, use `npm install -g milieu-cli`. Both `milieu` and `milieu-cli` work as commands after installation.

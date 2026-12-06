@@ -1,29 +1,31 @@
 # Changelog
 
-All notable changes to milieu-cli are documented here. This project adheres to
+This changelog covers the CLI and scanner. This project adheres to
 [Semantic Versioning](https://semver.org/). Pre-1.0, breaking changes bump the
 minor version.
+
+## 0.5.0
+
+- The CLI now provides `milieu scan` and `milieu diff`. Both work without model setup.
+- Generate both scan reports with 0.5.0 when comparing deployments.
 
 ## 0.4.1 - 2026-12-05
 
 - Updated Commander to 15.1.0 and Chalk to 6.0.1. When a command receives too many positional arguments, its usage error now lists the values supplied.
-- The interactive Journeys demo now ends with a link to star Milieu on GitHub. The npm README also links to the demo so you can share it with a teammate.
 - For `milieu diff`, generate both scan reports with 0.4.1 so their scanner versions match.
 
 ## 0.4.0 - 2026-12-05
 
-- Journeys tests whether an agent can complete a documentation or API task. Start with `npx milieu-cli journey demo` for an offline example. Live runs support OpenAI and Ollama, save the evidence behind each assertion, and report the direct API check separately from the agent's result.
 - `milieu diff` compares two saved scan reports from the same scanner version. To compare releases after upgrading from 0.3.2 or a release candidate, generate both reports with 0.4.0.
 - Scan reports show how many checks each stage measured. In CI, pair `--threshold` with `--require-complete` to enforce a minimum score and fail on skipped stages, errored checks or an exhausted request budget.
 
 ## 0.4.0-rc.10
 
-- Each scan bridge runs in a worker with a 60-second wall-clock limit and a separate V8 heap. An analysis limit leaves the bridge unevaluated. An earlier whole-scan deadline or cancellation still stops the scan. Journey document and API response analysis runs in workers with a five-second limit per response.
+- Each scan bridge runs in a worker with a 60-second wall-clock limit and a separate V8 heap. An analysis limit leaves the bridge unevaluated. An earlier whole-scan deadline or cancellation still stops the scan.
 - Evaluated bridges expose `measurement.measured` and `measurement.eligible`, including unscored Separation. The report reader accepts earlier reports without these counts and normalizes skipped scores in aborted 0.3.2 reports. Scanner diffs require the same candidate version.
 - Root-level command and option errors honor `--json`. A throwing or rejecting library progress callback leaves the scan running.
-- Journeys records policy `journeys-8`, including whether a required link was offered or hidden by a link limit. The report reader continues to accept archived `journeys-7` runs. Markdown linked badges now lead the actor to the badge target.
 - OpenAPI discovery, Terms URL extraction and Markdown link matching avoid repeated scans of fetched text. The llms.txt link count skips destinations and titles that contain `[`.
-- HTML parsing limits the nodes and formatting work a page can create, including copied attributes. The node limit is 200,000 by weight: an element or a comment counts as one node, an attribute as half and a text node as a quarter, about what each holds in memory. A tag whose own name and attribute names together pass 262,144 characters, or a doctype that long, is over the limit as well. Over-limit markup leaves dependent checks unmeasured. A Journey page that exceeds the document budget gives `DOCUMENT_LIMIT`.
+- HTML parsing limits the nodes and formatting work a page can create, including copied attributes. The node limit is 200,000 by weight: an element or a comment counts as one node, an attribute as half and a text node as a quarter, about what each holds in memory. A tag whose own name and attribute names together pass 262,144 characters, or a doctype that long, is over the limit as well. Over-limit markup leaves dependent checks unmeasured.
 - Sitemap page counts accept unprefixed `loc` entries and entries using the root element's prefix. Image and other extension locations are excluded.
 - YAML OpenAPI expansion limits scale with source size. A document declaring a supported version that exceeds an inspection limit leaves discovery unmeasured if no readable spec is found. Schema avoids copying a shared parameter description for every operation and reports a document that exceeds its inspection work budget as unmeasured.
 - Fetched links with oversized hostnames or labels are discarded before URL conversion. Reachability recognizes a robots.txt byte-order mark decoded as Latin-1 or Windows-1252. WebSub discovery accepts extended Link header parameters such as `title*`.
@@ -43,7 +45,6 @@ minor version.
 - Standards reads JSON-LD graphs and checks parsed markup for structured data. Separation inventories published links, package registry references, install commands and webhook signals. A dependency or a link to an external integration can produce a detection. Docs on a sibling subdomain appear as external references. Webhook paths embedded only in scripts or JSON no longer count.
 - A full security.txt pass requires a Contact URI and one future Expires timestamp. Schema evaluates default error responses and excludes inapplicable field checks. Blank response bodies, HTML fallbacks and transient probe failures no longer establish Markdown or agent-file support.
 - Scan supports a whole-scan deadline, library cancellation, progress callbacks and an opt-out for the APIs.guru hostname lookup. A fatal reachability failure preserves the report and exits 1 in the CLI.
-- Journeys reports the `journeys-7` policy, offers links from Markdown and text, and preserves HTML text boundaries. Link limits are explicit. Grounded runs bind their expected passage and answer to the report. Archived Journey reports remain readable.
 
 ### Compatibility
 
@@ -53,36 +54,10 @@ minor version.
 - The exported `BridgeResult` is a type alias with read-only `id` and `name`. To extend the full union, use a type intersection. The exported `CHECK_EXPLANATIONS` object is frozen.
 - HTTP failures include a `network_error` kind, and the client retains at most 64 KiB of an HTTP error body. A 429 or a `cf-mitigated: challenge` header identifies bot protection. A 403 with only a `cf-ray` header is an HTTP error. POST uses one attempt by default. Outbound requests identify themselves as `milieu-cli/<version> (+https://github.com/simplyarun/milieu-cli)`.
 
-## [0.4.0-rc.8] - 2026-12-01
-
-- The English name-formatting cue now distinguishes sentence-ending punctuation from dotted initials in names. Reports identify the corrected policy as `journeys-6`.
-
-## [0.4.0-rc.7] - 2026-12-01
-
-- Journey actors receive examples for reading a documented API and citing its response. For name questions, the runner can point out the distinction between a name and a descriptive category in the visible passage. Reports identify this policy as `journeys-5`.
-
-## [0.4.0-rc.6] - 2026-12-01
-
-- When a model tries to read a previously linked documentation page as an API call and supplies invalid navigation evidence, the existing correction now includes the page’s advertised link ID. Runs record the updated actor policy as `journeys-4`.
-
 ## [0.4.0-rc.5] - 2026-12-01
 
-- API cases can require a visible quickstart instruction before the actor's cited API request. The new `api.docs_excerpt` assertion links the page and API evidence in a v2 run report. The direct API control continues to check the payload independently.
-- Add offline `journey inspect`, actor counts and direct-control changes in `journey compare`, and a packaged first-run guide with three synthetic credential-onboarding cases. Archived v1 run pairs remain comparable.
 - A populated MCP declaration earns the existing one point. Malformed declarations formerly receiving a full point and editorial references formerly receiving half a point earn zero. Incomplete probes are unmeasured. Documentation inventory distinguishes verified docs from homepage fallbacks, login pages and incomplete responses, and checks the first published same-origin documentation location for an index and Markdown.
 - Verbose and JSON scanner output include declared robots rules by fetcher purpose and OAuth metadata advertised by a protected operation. These observations are unscored. Scan reports record effective request settings and counters. Scanner diffs identify configuration changes separately.
-
-## [0.4.0-rc.4] - 2026-12-01
-
-- Journeys gives the model action-specific guidance for navigation, API reads and citations. A rejected decision records a bounded reason, and the model gets one correction within the existing budget.
-- The new Journey runner policy distinguishes RC4 reports from earlier live runs during comparison. Exact-answer checks and direct API control gates retain their existing behavior.
-
-## [0.4.0-rc.3] - 2026-11-30
-
-- Add six Journey commands for a scripted offline demo, case creation and validation, provider setup, scoped live execution, and offline comparison.
-- Track cited evidence for grounded answers and API reads. Report the independent API control alongside actor outcomes. The comparison gate identifies a matched direct control changing from pass to fail.
-- Add opt-in cancellation, public-only address checks and single-attempt product reads for Journeys. Existing scanner transport defaults and public package exports are preserved.
-- Include synthetic fixture generation and native package-install checks. Tested provider identities and platform results are recorded separately in the release qualification record.
 
 ## [0.4.0-rc.2] - 2026-11-25
 

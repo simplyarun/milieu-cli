@@ -259,7 +259,6 @@ interface FetchInternalOptions {
   coordinator: RequestCoordinator;
   signal?: AbortSignal;
   retry?: boolean;
-  publicProductRead?: boolean;
 }
 
 async function fetchOnce(url: string, options: FetchInternalOptions, binary?: false): Promise<HttpResponse>;
@@ -284,9 +283,7 @@ async function fetchOnce(
   for (let hop = 0; hop <= options.maxRedirects; hop++) {
     // SSRF pre-flight at every hop
     const hostname = new URL(currentUrl).hostname;
-    const ssrfResult = await validateDns(hostname, options.dnsCache, {
-      signal: options.signal, publicOnly: options.publicProductRead,
-    });
+    const ssrfResult = await validateDns(hostname, options.dnsCache, { signal: options.signal });
     if (options.signal?.aborted) return classifyFetchError(options.signal.reason, currentUrl);
     if (!ssrfResult.safe) {
       return { ok: false, error: { kind: ssrfResult.reason, message: ssrfResult.error, url: currentUrl } };
@@ -323,17 +320,6 @@ async function fetchOnce(
       };
       // The fetch implementation and dispatcher must share Undici's handler contract.
       response = await undiciFetch(currentUrl, init);
-
-      // A Journey needs only the observed status of a rejection. Never
-      // follow its Location or consume its error body. Generic CDN headers
-      // alone do not establish that a challenge blocked the operation.
-      if (options.publicProductRead) {
-        const blocked = response.status === 429 || response.headers.get("cf-mitigated")?.toLowerCase() === "challenge";
-        if (blocked || response.status < 200 || response.status >= 300) {
-          return { ok: false, error: { kind: blocked ? "bot_protected" : "http_error",
-            message: `HTTP ${response.status}`, statusCode: response.status, url: currentUrl } };
-        }
-      }
 
       // Only follow redirect statuses, and only for GET and HEAD requests.
       if (response.status >= 300 && response.status < 400) {
@@ -418,14 +404,7 @@ async function fetchOnce(
 
       // Stream body with early cancellation at maxBodyBytes and hard timeout
       if (binary) {
-        let bytes: Uint8Array | null;
-        try {
-          bytes = await readBodyBytes(response, options.maxBodyBytes, signal);
-        } catch (error) {
-          if (!options.publicProductRead) throw error;
-          return {ok: false, error: { kind: signal.aborted ? "timeout" : "unknown",
-            statusCode: response.status, message: "Body read interrupted", url: currentUrl }};
-        }
+        const bytes = await readBodyBytes(response, options.maxBodyBytes, signal);
         if (bytes === null) {
           return { ok: false, error: { kind: "body_too_large", message: `Response body exceeds ${options.maxBodyBytes} bytes`, url: currentUrl,
             statusCode: response.status } };
@@ -574,7 +553,7 @@ export async function httpGet(
 /** Binary counterpart for internal consumers such as compressed sitemaps. */
 export async function httpGetBytes(
   url: string,
-  options?: Partial<HttpGetOptions> & { signal?: AbortSignal; retry?: boolean; publicProductRead?: boolean },
+  options?: Partial<HttpGetOptions>,
 ): Promise<HttpBytesResponse> {
   const remote = bridgeTransport.getStore();
   if (remote) return remote.bytes(url, options);
@@ -588,7 +567,7 @@ export async function httpGetBytes(
   const start = performance.now();
   const result = await fetchWithRetry(url, {
     method: "GET", timeout, maxRedirects, maxBodyBytes, dnsCache, coordinator, headers,
-    retry: options?.retry, publicProductRead: options?.publicProductRead,
+    retry: options?.retry,
     signal: options?.signal && context?.signal ? AbortSignal.any([options.signal, context.signal]) : options?.signal ?? context?.signal,
   }, true);
   if (result.ok) return { ...result, durationMs: Math.round(performance.now() - start) };

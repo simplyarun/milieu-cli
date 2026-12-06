@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Response as MockResponse } from "undici";
-import { isPrivateIp, isNonPublicIp, validateDns, type DnsCache } from "../ssrf.js";
+import { isPrivateIp, validateDns, type DnsCache } from "../ssrf.js";
 
 // Mock node:dns/promises for validateDns tests
 vi.mock("node:dns/promises", () => ({
@@ -216,27 +216,6 @@ describe("isPrivateIp block list", () => {
   });
 });
 
-describe("isNonPublicIp", () => {
-  it.each([
-    "10.0.0.1", "169.254.169.254", "::ffff:127.0.0.1", "192.0.0.1", "192.0.2.1", "192.88.99.1", "198.51.100.1",
-    "203.0.113.1", "2001:2::1", "2001:db8::1", "3fff::1", "3fff:fff::1", "100::1", "4000::1", "::2",
-    "192.0.0.255", "192.0.2.255", "192.88.99.255", "198.51.100.255", "203.0.113.255", "2001:1ff::1", "2001:db8:ffff::1",
-  ])("rejects non-public address %s", ip => {
-    expect(isNonPublicIp(ip)).toBe(true);
-  });
-
-  it.each(["8.8.8.8", "93.184.216.34", "2606:4700:4700::1111", "2001:4860:4860::8888", "2a00:1450:4001::1",
-    "192.0.1.1", "192.0.3.1", "192.88.98.1", "198.51.101.1", "203.0.112.1", "2001:200::1", "2001:db9::1",
-    "3fff:1000::1", "3000::1"])(
-    "accepts public address %s", ip => {
-      expect(isNonPublicIp(ip)).toBe(false);
-    });
-
-  it("treats a non-IP string as not blocked", () => {
-    expect(isNonPublicIp("example.com")).toBe(false);
-  });
-});
-
 describe("validateDns", () => {
   it("distinguishes a caller cancellation from DNS failure", async () => {
     const signal = AbortSignal.abort();
@@ -438,20 +417,16 @@ describe("validateDns", () => {
     expect(mockLookup).not.toHaveBeenCalled();
   });
 
-  it("re-validates cached addresses on every hit, under the caller's policy", async () => {
+  it("re-validates cached addresses on every hit", async () => {
     cache.set("poisoned.example", ["10.0.0.1"]);
     cache.set("reserved.example", ["192.0.2.1"]);
     expect(await validateDns("poisoned.example", cache)).toMatchObject({ safe: false, reason: "ssrf_blocked" });
     expect((await validateDns("reserved.example", cache)).safe).toBe(true);
-    expect(await validateDns("reserved.example", cache, { publicOnly: true })).toMatchObject({ safe: false, reason: "ssrf_blocked" });
     expect(mockLookup).not.toHaveBeenCalled();
   });
 
-  it("applies the public-only policy to a fresh lookup and rejects an empty answer", async () => {
-    mockLookup.mockResolvedValueOnce([{ address: "192.0.2.1", family: 4 }]).mockResolvedValueOnce([]);
-    expect(await validateDns("reserved.example", cache, { publicOnly: true })).toMatchObject({
-      safe: false, reason: "ssrf_blocked",
-    });
+  it("rejects an empty DNS answer", async () => {
+    mockLookup.mockResolvedValueOnce([]);
     expect(await validateDns("empty.example", cache)).toMatchObject({ safe: false, reason: "dns" });
     expect(cache.size).toBe(0);
   });

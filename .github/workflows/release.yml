@@ -10,6 +10,10 @@ on:
         description: SHA-256 of the tarball approved for publication
         required: true
         type: string
+      retire_next_version:
+        description: Retire next after a stable publish if it still points to this exact version
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -62,3 +66,34 @@ jobs:
           [[ "$QUALIFIED_SHA256" =~ ^[0-9a-f]{64}$ && "$QUALIFIED_SHA256" == "$TESTED_SHA256" ]] || { echo "Qualified and CI package digests differ." >&2; exit 1; }
           printf '%s  %s\n' "$TESTED_SHA256" "$tarball" | sha256sum --check --strict
           npm publish "$tarball" --access public --ignore-scripts --provenance --tag "$tag"
+
+  retire-next:
+    if: inputs.retire_next_version != '' && !contains(inputs.version, '-')
+    needs: publish
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24.x'
+          package-manager-cache: false
+      - name: Retire the specified preview tag
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          NEXT_VERSION: ${{ inputs.retire_next_version }}
+        run: |
+          # npm can acknowledge publication before the public tag is visible.
+          for attempt in {1..36}; do
+            tags=$(npm view milieu-cli dist-tags --json --prefer-online)
+            if [[ "$(jq -r '.latest' <<< "$tags")" == "$RELEASE_VERSION" ]]; then break; fi
+            sleep 10
+          done
+          [[ "$(jq -r '.latest' <<< "$tags")" == "$RELEASE_VERSION" ]] || { echo "Stable tag differs from release."; exit 1; }
+          current_next=$(jq -r '.next // empty' <<< "$tags")
+          if [[ -z "$current_next" ]]; then exit 0; fi
+          [[ "$current_next" == "$NEXT_VERSION" ]] || { echo "Preview tag changed."; exit 1; }
+          npx --yes --package=npm@12.2.3 -- npm dist-tag rm milieu-cli next
