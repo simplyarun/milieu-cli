@@ -1,23 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 // Hoisted mocks for use inside vi.mock factories (vitest hoists vi.mock calls)
-const { mockSpinner, mockRunReachability, mockRunStandards, mockRunSeparation } =
+const { mockRunReachability, mockRunStandards, mockRunSeparation } =
   vi.hoisted(() => ({
-    mockSpinner: {
-      start: vi.fn().mockReturnThis(),
-      stop: vi.fn(),
-      fail: vi.fn(),
-      text: "",
-    },
     mockRunReachability: vi.fn(),
     mockRunStandards: vi.fn(),
     mockRunSeparation: vi.fn(),
   }));
-
-// Mock ora
-vi.mock("ora", () => ({
-  default: vi.fn(() => mockSpinner),
-}));
 
 vi.mock("../bridge-session.js", () => import("./fixtures/bridge-session.js"));
 
@@ -112,8 +101,6 @@ function setupNormalBridges(): void {
 describe("Programmatic API contract", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockSpinner.text = "";
-    mockSpinner.start.mockReturnThis();
   });
 
   describe("exports", () => {
