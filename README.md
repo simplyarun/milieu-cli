@@ -141,7 +141,7 @@ GPTBot and ClaudeBot collect training material. CCBot collects material for Comm
 For a one-off run, use `npx milieu-cli` as in the quick start. To use the same version for baseline scans, comparisons and CI, pin it in your project.
 
 ```sh
-npm install --save-dev --save-exact milieu-cli@0.4.0
+npm install --save-dev --save-exact milieu-cli@0.4.1
 ```
 
 After installation, `npx milieu-cli` uses the project’s copy. Commit the package manifest and lockfile, then run `npm ci` in CI. For a global install, use `npm install -g milieu-cli`. Both `milieu` and `milieu-cli` work as commands after installation.
