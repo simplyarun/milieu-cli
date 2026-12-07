@@ -11,11 +11,10 @@ As an industry, we've spent decades perfecting UI & UX design for humans. Now we
 
 ## Quick start
 
-Use Node.js 22.19.0 or newer. From your project directory, install the package from the stable GitHub release, then scan your own public site.
+With Node.js 22.19.0 or newer, run the latest stable scanner against your own public site. Replace the example URL with yours.
 
 ```sh
-npm install --save-dev https://github.com/simplyarun/milieu-cli/releases/download/v0.5.1/milieu-cli-0.5.1.tgz
-npx milieu-cli scan https://your-site.example
+npx milieu-cli@latest scan https://your-site.example
 ```
 
 You'll get a scored report showing what agents can discover about your product. Add `--verbose` to see the individual checks. No API key is required. [Star Milieu on GitHub](https://github.com/simplyarun/milieu-cli) to save it for your next API review.
@@ -102,15 +101,13 @@ GPTBot and ClaudeBot collect training material. CCBot collects material for Comm
 
 ## Install
 
-GitHub release `v0.5.1` includes the built package and its SHA-256 digest. The quick start installs that exact release. Commit the package manifest and lockfile, then run `npm ci` in CI to use the same package for both baseline and comparison scans. [GitHub release v0.5.1](https://github.com/simplyarun/milieu-cli/releases/tag/v0.5.1)
-
-To use the 0.5.0 release from the npm registry, pin it explicitly.
+For CI and repeatable comparisons, install the current npm release as an exact development dependency.
 
 ```sh
-npm install --save-dev --save-exact milieu-cli@0.5.0
+npm install --save-dev --save-exact milieu-cli@latest
 ```
 
-After either installation, `npx milieu-cli` uses the project's copy. The package provides both the `milieu` and `milieu-cli` commands. Generate both reports with the same version before running `milieu diff`.
+Commit `package.json` and `package-lock.json`, then run `npm ci` in CI. After installation, `npx milieu-cli` uses the project's pinned version. The package provides both the `milieu` and `milieu-cli` commands. Generate both reports with the same version before running `milieu diff`.
 
 ## CI/CD integration
 
