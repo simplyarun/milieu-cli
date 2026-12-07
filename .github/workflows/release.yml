@@ -2,6 +2,10 @@ name: Publish package
 on:
   workflow_dispatch:
     inputs:
+      ci_run_id:
+        description: ID of the successful CI push run that tested the approved tarball
+        required: true
+        type: string
       version:
         description: Exact package version to publish from the default branch
         required: true
@@ -19,30 +23,40 @@ permissions:
   contents: read
 
 jobs:
-  verify-version:
+  verify-candidate:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24.x'
+          package-manager-cache: false
       - name: Match the requested version to this commit
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
         run: node -e "require('node:assert/strict').equal(process.env.REQUESTED_VERSION, require('./package.json').version)"
-
-  qualify:
-    needs: verify-version
-    uses: ./.github/workflows/ci.yml
+      - name: Verify the CI run that produced the package
+        env:
+          CI_RUN_ID: ${{ inputs.ci_run_id }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/verify-candidate-run.ts
 
   publish:
-    needs: qualify
+    needs: verify-candidate
     runs-on: ubuntu-latest
     environment: npm-publish
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read
       id-token: write
     steps:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
@@ -51,6 +65,8 @@ jobs:
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.ci_run_id }}
           name: candidate-tarball
           path: candidate
       - name: Publish the tested tarball with provenance
@@ -58,13 +74,12 @@ jobs:
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
           QUALIFIED_SHA256: ${{ inputs.qualified_sha256 }}
-          TESTED_SHA256: ${{ needs.qualify.outputs.tarball_sha256 }}
         run: |
           tag=latest
           if [[ "$REQUESTED_VERSION" == *-* ]]; then tag=next; fi
           tarball="./candidate/milieu-cli-$REQUESTED_VERSION.tgz"
-          [[ "$QUALIFIED_SHA256" =~ ^[0-9a-f]{64}$ && "$QUALIFIED_SHA256" == "$TESTED_SHA256" ]] || { echo "Qualified and CI package digests differ." >&2; exit 1; }
-          printf '%s  %s\n' "$TESTED_SHA256" "$tarball" | sha256sum --check --strict
+          [[ "$QUALIFIED_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "Expected a lowercase SHA-256 digest." >&2; exit 1; }
+          printf '%s  %s\n' "$QUALIFIED_SHA256" "$tarball" | sha256sum --check --strict
           npm publish "$tarball" --access public --ignore-scripts --provenance --tag "$tag"
 
   retire-next:

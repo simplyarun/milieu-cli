@@ -1,7 +1,7 @@
 import type { Check } from "../../core/types.js";
 import type { ParsedOpenApiSpec } from "./oas-types.js";
 import { collectOperations } from "./oas-types.js";
-import { operationParameters, requestSchemas, schemaForFields, type SchemaWorkBudget } from "./schema-sources.js";
+import { inspectRequests, schemaForFields, type SchemaWorkBudget } from "./schema-sources.js";
 
 /**
  * Keys a parameter's name or description for counting it once. A string is its
@@ -21,8 +21,8 @@ function valueTokens(): (value: unknown) => unknown {
   };
 }
 
-export function checkDescriptions(spec: ParsedOpenApiSpec | undefined, ops = collectOperations(spec), budget?: SchemaWorkBudget): Check {
-  budget?.charge(ops.length);
+export function checkDescriptions(spec: ParsedOpenApiSpec | undefined, requests = inspectRequests(spec, collectOperations(spec)), budget?: SchemaWorkBudget): Check {
+  budget?.charge(requests.length);
   const id = "schema_descriptions";
   const label = "Field Descriptions";
   let sampled = 0;
@@ -31,7 +31,7 @@ export function checkDescriptions(spec: ParsedOpenApiSpec | undefined, ops = col
   // many operations inherit it. Only operations of one path can repeat it, so
   // what a path has counted is dropped after the last of them.
   const counted = new Map<string, Record<"path" | "query", Map<unknown, Set<unknown>>>>();
-  const lastOperation = new Map(ops.map(([path], index): [string, number] => [path, index]));
+  const lastOperation = new Map(requests.map(({ path }, index): [string, number] => [path, index]));
   const nameToken = valueTokens();
   const descriptionToken = valueTokens();
   // Looking for text reads a blank description to its end, so one shared by
@@ -44,9 +44,9 @@ export function checkDescriptions(spec: ParsedOpenApiSpec | undefined, ops = col
     if (text === undefined) hasText.set(description, text = description.trim() !== "");
     if (text) withDescription++;
   }
-  for (const [index, [path, , op]] of ops.entries()) {
+  for (const [index, { path, parameters, schemas }] of requests.entries()) {
     let names = counted.get(path);
-    for (const param of operationParameters(spec, path, op, budget)) {
+    for (const param of parameters) {
       if (param.$ref !== undefined) return { id, label, status: "error", detail: "A referenced parameter could not be inspected" };
       if (param.in !== "path" && param.in !== "query") continue;
       if (!names) counted.set(path, names = { path: new Map(), query: new Map() });
@@ -58,7 +58,7 @@ export function checkDescriptions(spec: ParsedOpenApiSpec | undefined, ops = col
       descriptions.add(description);
       count(param.description);
     }
-    for (const raw of requestSchemas(spec, path, op, budget)) {
+    for (const raw of schemas) {
       const schema = schemaForFields(spec, raw, budget);
       if (!schema) return { id, label, status: "error", detail: "Could not inspect all request fields due to a reference or schema composition" };
       const properties = Object.values(schema.properties ?? {});

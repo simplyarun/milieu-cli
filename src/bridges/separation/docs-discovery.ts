@@ -18,8 +18,8 @@ export function inspectableDoc<T extends HttpResponse>(response: T): T {
   return isHtmlMediaType(mediaType(response.ok ? response.headers : undefined)) ? inspectableHtml(response) : response;
 }
 
-export async function boundedDocGet(url: URL, timeout?: number) {
-  return inspectableDoc(await docGet(url, timeout));
+export async function boundedDocGet(url: URL, redirectOrigins: string[], timeout?: number) {
+  return inspectableDoc(await httpGet(url.href, { timeout, retry: false, maxRedirects: 5, redirectOrigins, maxBodyBytes: DOCS_BODY_LIMIT }));
 }
 
 function stateOf(response: HttpResponse) {

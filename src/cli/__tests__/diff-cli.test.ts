@@ -149,6 +149,34 @@ describe("offline diff command", () => {
     expect(output).not.toContain("private abort details");
   });
 
+  it("rejects oversized evidence inventories before preparing findings", async () => {
+    const report = scanReport();
+    report.bridges[2].checks.push({ id: "developer_docs", label: "Docs", status: "pass",
+      data: { linkedUrls: Array(65_537).fill("/docs"), fetchedUrls: [] } });
+    const file = join(directory, "report.json");
+    await writeFile(file, JSON.stringify(report));
+    expect(JSON.parse(await runDiff(file, file, "--json"))).toMatchObject({
+      ok: false, error: { kind: "diff_failed", message: expect.stringContaining("65,536 entries") },
+    });
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("reports a comparison error if repeated labels exceed the findings budget", async () => {
+    const label = "d".repeat(32 * 1024);
+    const links = Array.from({ length: 1024 }, (_, i) => "https://base.example/docs/" + i);
+    const paths = [];
+    for (const [i, linkedUrls] of [links, []].entries()) {
+      const report = scanReport();
+      report.bridges[2].checks.push({ id: "developer_docs", label, status: "pass",
+        data: { linkedUrls, fetchedUrls: [], linksMeasured: true, fetchesComplete: true } });
+      paths.push(join(directory, i + ".json"));
+      await writeFile(paths[i], JSON.stringify(report));
+    }
+    expect(JSON.parse(await runDiff(...paths, "--json"))).toMatchObject({
+      ok: false, error: { kind: "diff_failed", message: expect.stringContaining("32 MiB comparison limit") },
+    });
+  });
+
   it("bounds the complete Markdown summary by UTF-8 bytes and reports the exact omitted count", async () => {
     const count = 3500;
     const links = Array.from({ length: count }, (_, i) => "https://base.example/docs/reference/operation-" + i);

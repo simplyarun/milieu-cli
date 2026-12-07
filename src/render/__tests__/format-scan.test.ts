@@ -176,6 +176,10 @@ describe("scanned origin and incomplete banner", () => {
     const output = stripAnsi(formatScanOutput(mockScanResult, false));
     expect(output).not.toContain("Scanned origin:");
   });
+  it.each(["HTTPS://EXAMPLE.COM", "https://example.com:443", " example.com ", "example.com/#intro"])(
+    "recognizes an origin-only scan of %s", url => {
+      expect(formatScanOutput({ ...mockScanResult, url }, false)).not.toContain("paths and query strings");
+    });
 
   it("shows an incomplete warning when the request budget was exhausted", () => {
     const result: ScanResult = { ...mockScanResult, incomplete: true };

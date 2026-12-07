@@ -4,13 +4,10 @@ import { httpGet } from "../../utils/http-client.js";
 import { readJson } from "../standards/probe-evidence.js";
 
 type Verification = "verified" | "external" | "invalid_binding" | "unavailable";
-export interface OAuthObservation {
-  resourceMetadata: string;
+type LocationField = "resourceMetadata" | "issuer" | "registrationEndpoint" | "deviceAuthorizationEndpoint";
+export interface OAuthObservation extends Partial<Record<LocationField, string>>, Partial<Record<`${LocationField}Omitted`, true>> {
   verification: Verification;
   resourceMetadataHasQuery?: true;
-  issuer?: string;
-  registrationEndpoint?: string;
-  deviceAuthorizationEndpoint?: string;
   registrationHasQuery?: true;
   deviceAuthorizationHasQuery?: true;
 }
@@ -59,7 +56,10 @@ function httpsUrl(value: unknown): URL | undefined {
 }
 
 // Store only the public location, even when the advertised metadata URL had a query.
-function display(url: URL): string { return url.origin + url.pathname; }
+function recordLocation(observation: OAuthObservation, field: LocationField, value: string) {
+  if (value.length <= 2048) observation[field] = value;
+  else observation[`${field}Omitted`] = true;
+}
 
 async function document(url: URL, timeout: number): Promise<Record<string, unknown> | undefined | null> {
   const response = await httpGet(url.href, { timeout, retry: false, maxRedirects: 0,
@@ -78,7 +78,8 @@ export async function observeOAuth(header: string, resource: string, timeout: nu
   const metadata = httpsUrl(bearerMetadata(header));
   if (!metadata) return;
   const origin = new URL(resource).origin;
-  const observation: OAuthObservation = { resourceMetadata: display(metadata), verification: "external" };
+  const observation: OAuthObservation = { verification: "external" };
+  recordLocation(observation, "resourceMetadata", metadata.origin + metadata.pathname);
   if (metadata.search) observation.resourceMetadataHasQuery = true;
   if (metadata.origin !== origin) return observation;
   observation.verification = "unavailable";
@@ -93,23 +94,29 @@ export async function observeOAuth(header: string, resource: string, timeout: nu
   }
   const entry = issuers.find(({ url }) => url.origin === origin) ?? issuers[0];
   if (!entry) return observation;
-  observation.issuer = entry.value;
+  recordLocation(observation, "issuer", entry.value);
   if (entry.url.origin !== origin) return { ...observation, verification: "external" };
   const path = entry.url.pathname.replace(/\/$/, "");
-  let server = await document(new URL("/.well-known/oauth-authorization-server" + path, origin), timeout);
-  if (server === null) server = await document(new URL(path + "/.well-known/openid-configuration", origin), timeout);
-  if (server === null && path) server = await document(new URL("/.well-known/openid-configuration" + path, origin), timeout);
+  const candidates = ["/.well-known/oauth-authorization-server" + path, path + "/.well-known/openid-configuration"];
+  if (path) candidates.push("/.well-known/openid-configuration" + path);
+  let server;
+  for (const candidate of candidates) {
+    const url = parseReference(candidate, origin);
+    if (url?.origin !== origin) continue;
+    server = await document(url, timeout);
+    if (server !== null) break; // Only a confirmed miss permits trying another discovery location.
+  }
   if (!server) return observation;
   if (server.issuer !== entry.value) return { ...observation, verification: "invalid_binding" };
   observation.verification = "verified";
   const registration = httpsUrl(server.registration_endpoint);
   const device = httpsUrl(server.device_authorization_endpoint);
   if (registration) {
-    observation.registrationEndpoint = display(registration);
+    recordLocation(observation, "registrationEndpoint", registration.origin + registration.pathname);
     if (registration.search) observation.registrationHasQuery = true;
   }
   if (device) {
-    observation.deviceAuthorizationEndpoint = display(device);
+    recordLocation(observation, "deviceAuthorizationEndpoint", device.origin + device.pathname);
     if (device.search) observation.deviceAuthorizationHasQuery = true;
   }
   return observation;

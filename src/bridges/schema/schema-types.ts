@@ -1,15 +1,15 @@
 import type { Check } from "../../core/types.js";
 import type { ParsedOpenApiSpec, OasSchema } from "./oas-types.js";
 import { collectOperations } from "./oas-types.js";
-import { declaresType, requestSchemas, responseSchemas, type SchemaWorkBudget } from "./schema-sources.js";
+import { declaresType, inspectRequests, responseSchemas, type SchemaWorkBudget } from "./schema-sources.js";
 
-export function checkSchemaTypes(spec: ParsedOpenApiSpec | undefined, ops = collectOperations(spec), budget?: SchemaWorkBudget): Check {
-  budget?.charge(ops.length);
+export function checkSchemaTypes(spec: ParsedOpenApiSpec | undefined, requests = inspectRequests(spec, collectOperations(spec)), budget?: SchemaWorkBudget): Check {
+  budget?.charge(requests.length);
   const id = "schema_types_defined";
   const label = "Schema Types";
   const schemas: (OasSchema | undefined)[] = [];
-  for (const [path, , op] of ops) {
-    for (const schema of requestSchemas(spec, path, op, budget)) schemas.push(schema);
+  for (const { op, schemas: request } of requests) {
+    for (const schema of request) schemas.push(schema);
     if (op.responses) {
       const responses = Object.entries(op.responses);
       budget?.charge(responses.length);

@@ -36,7 +36,7 @@ describe("published routes to a validated API description", () => {
   });
 
   it("uses the response URL, first HTML base and entities, and ignores inert markup", () => {
-    const doc = page("https://docs.example.org/v1/index", '<base href="https://example.com/definitions/">' +
+    const doc = page(origin + "/v1/index", '<base href="https://example.com/definitions/">' +
       '<!-- <a href="/fake-comment"> --><script>\'<a href="/fake-script">\'</script>' +
       '<template><a href="/fake-template">x</a></template><a href="v&#49;">contract</a>');
     doc.redirects = [origin + "/docs"];
@@ -46,6 +46,16 @@ describe("published routes to a validated API description", () => {
     expect(found.capabilities[0].routes).toEqual([{ source: doc.url, target: endpoint }]);
     expect(linkedDocWasFetched({ homeLinks: htmlLinks(home.body, home.url),
       docs: [{ requestedUrl: origin + "/docs", response: doc }] }, home)).toBe(true);
+  });
+
+  it("excludes cached cross-origin conventional reads from published route evidence", () => {
+    const home = page(origin + "/", anchor("/docs"));
+    const doc = page(origin + "/reference", anchor(endpoint));
+    doc.redirects = [origin + "/developers", "https://other.example/guide", origin + "/docs"];
+    const docs = [{ requestedUrl: origin + "/developers", response: doc }];
+    expect(linkedDocWasFetched({ homeLinks: htmlLinks(home.body, home.url), docs }, home)).toBe(false);
+    expect(contractRoutes(contract, [endpoint], home, { homeLinks: htmlLinks(home.body, home.url), docs }))
+      .toMatchObject({ capabilities: [{ routes: [] }], complete: false });
   });
 
   it("reads no link longer than a URL the scan uses", () => {

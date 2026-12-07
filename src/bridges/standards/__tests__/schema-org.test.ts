@@ -99,6 +99,28 @@ describe("checkSchemaOrg", () => {
     expect(result.detail).toContain("Organization");
   });
 
+  it.each([
+    [{ "@language": "en" }, "pass"],
+    [null, "fail"],
+    [{ "@vocab": null }, "fail"],
+    [[{ "@vocab": null }, { "@language": "en" }], "fail"],
+    [["https://schema.org", null], "fail"],
+  ])("inherits a graph vocabulary unless the local context resets it: %j", (context, status) => {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org", "@graph": [{ "@context": context, "@type": "Organization" }],
+    })}</script>`;
+    expect(checkSchemaOrg(html, checkJsonLd(html)).status).toBe(status);
+  });
+
+  it("recognizes www contexts and records names from absolute type IRIs irrespective of context", () => {
+    const check = makeJsonLdCheck("pass", [
+      { type: "Book", context: "https://www.schema.org" },
+      { type: ["https://schema.org/Product", "https://schema.org/Noise?x"], context: null },
+      { type: ["https://schema.org/Person", "https://example.org/Noise"], context: "https://schema.org" },
+    ]);
+    expect(checkSchemaOrg("", check).data?.types).toEqual(["Book", "Product", "Person"]);
+  });
+
   it("reads whitespace-separated Microdata URLs from actual elements", () => {
     const html = `<!-- <i itemtype="https://schema.org/Ignore"></i> -->
       <div itemtype="https://example.org/Noise https://schema.org/Person https://schema.org/Author"></div>`;

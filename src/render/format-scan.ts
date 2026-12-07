@@ -1,4 +1,5 @@
 import type { ScanResult } from "../core/types.js";
+import { normalizeUrl } from "../utils/url.js";
 import { green, yellow, red, bold, dim } from "./colors.js";
 import { asciiTerminal } from "./symbols.js";
 import { formatBridge } from "./format-bridge.js";
@@ -32,11 +33,12 @@ export function formatScanOutput(
   const lines: string[] = [];
 
   // Header
-  const domain = result.url.replace(/^https?:\/\//, "").replace(/\/$/, "");
+  const domain = result.url.trim().replace(/^https?:\/\//i, "").replace(/\/$/, "");
   lines.push(bold(`Milieu Scan: ${terminalText(domain)}`));
   lines.push(dim(`Scanned: ${formatTimestamp(result.timestamp)}`));
-  const originStripped = result.scannedOrigin.replace(/^https?:\/\//, "").replace(/\/$/, "");
-  if (originStripped !== domain) {
+  const normalized = normalizeUrl(result.url);
+  const target = normalized.ok ? new URL(normalized.href) : null;
+  if (target && (target.pathname !== "/" || target.search)) {
     lines.push(dim(`Scanned origin: ${terminalText(result.scannedOrigin)} (paths and query strings do not narrow the scan)`));
   }
   lines.push("");

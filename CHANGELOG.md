@@ -4,6 +4,15 @@ This changelog covers the CLI and scanner. This project adheres to
 [Semantic Versioning](https://semver.org/). Pre-1.0, breaking changes bump the
 minor version.
 
+## 0.5.1
+
+- Empty robots.txt policies earn partial credit. Schema counts unique operation IDs. Terms links discovered in HTML or llms.txt must belong to the scanned host or a subdomain. An API contract can declare an external Terms URL. Regenerate both reports with 0.5.1 before comparing scores.
+- OpenAPI discovery follows `.yml` links. The YAML parser bounds alias and merge processing, including sequences of source mappings. Schema reads annotations on OpenAPI 3.1 references, path-item extensions, OpenAPI 3.2 QUERY operations and large Swagger 2.0 parameter lists.
+- Sitemap discovery bounds nested index storage and skips repeat visits. JSON-LD recognizes inherited contexts and absolute Schema.org type IRIs. Registry lookups normalize a leading `www.` and a trailing dot.
+- Documentation discovery follows redirects within the site's observed origins. GraphQL probes the homepage's same-site origin and can repeat a POST once on a same-site 307 or 308. Context honors the configured request timeout. OAuth discovery checks the protected resource’s origin before each metadata request and bounds the URLs stored in reports.
+- Report comparisons detect measured losses of Terms links, contact information and legacy A2A cards. They also recognize comparable rate-limit changes on a www counterpart and bound the size of input inventories and serialized findings.
+- Interactive scans preserve terminal interrupt handling and honor `NO_COLOR`.
+
 ## 0.5.0
 
 - The CLI now provides `milieu scan` and `milieu diff`. Both work without model setup.

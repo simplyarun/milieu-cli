@@ -452,7 +452,7 @@ describe("formats published alongside the first same-origin docs page", () => {
   const text = (url: string, body: string, type: string) => ({ ...makeSuccess(url, body), headers: { "content-type": type } });
   beforeEach(() => vi.clearAllMocks());
 
-  it("resolves relative guide links against the index and makes at most one bounded read per published target", async () => {
+  it("resolves relative guide links against the index and keeps the supplementary reads direct", async () => {
     const responses = new Map([
       [docs, makeSuccess(docs, page)], [docsIndex, text(docsIndex, index, "text/plain")],
       [alternate, text(alternate, "# API quickstart\nInvoke GET /catalog.", "text/markdown; charset=utf-8")],
@@ -463,11 +463,24 @@ describe("formats published alongside the first same-origin docs page", () => {
       supplementary: { pageUrl: docs, index: { url: docsIndex, state: "verified", source: "published-link", links: [origin + "/manual/topics/start.md"] },
         markdown: { url: alternate, source: "published-alternate", state: "verified" } } });
     const calls = vi.mocked(httpGet).mock.calls;
-    expect(calls.slice(5)).toEqual([docs, docsIndex, alternate].map(url => [url, {
+    expect(calls[5]).toEqual([docs, { retry: false, maxRedirects: 5, redirectOrigins: [origin], maxBodyBytes: 1_048_576, timeout: 500 }]);
+    expect(calls.slice(6)).toEqual([docsIndex, alternate].map(url => [url, {
       retry: false, maxRedirects: 0, maxBodyBytes: 1_048_576, timeout: 500,
     }]));
     expect(discoveryGuidance(check).join("\n")).toContain("milieu scan https://docs.other.example");
     expect(discoveryGuidance(check).join("\n")).toContain("Docs Markdown");
+  });
+
+  it("uses the linked guide at its redirected path as evidence for downstream checks", async () => {
+    const start = origin + "/docs/start";
+    const body = '<a href="/docs/start">Guide</a>';
+    const page = guide + '<h2>Webhooks</h2><a href="https://www.npmjs.com/package/milieu-cli">SDK</a>';
+    vi.mocked(httpGet).mockImplementation(async url => url === start
+      ? { ...makeSuccess(docs, page), redirects: [start] } : makeFailure(url));
+    const result = await checkDeveloperDocs(origin, body, 500, makeSuccess(origin + "/", body));
+    expect(result.check.data).toMatchObject({ verifiedUrls: [docs], supplementary: { pageUrl: docs } });
+    expect(checkSdkReferences(result.pages).status).toBe("pass");
+    expect(checkWebhookSupport(result.pages, {}).status).toBe("pass");
   });
 
   it("verifies an index on all of its links and leaves an over-long link out of the stored list", async () => {
@@ -538,18 +551,39 @@ describe("formats published alongside the first same-origin docs page", () => {
     expect(vi.mocked(httpGet).mock.calls).toHaveLength(6);
   });
 
-  it.each([
-    ["reached through another site", origin + "/docs", [origin + "/docs", "https://docs.other.example/start"]],
-    ["that redirected to another site", "https://docs.other.example/guide", [origin + "/docs"]],
-  ])("skips format discovery for a docs page %s", async (_case, final, redirects) => {
+  it("restricts the single conventional request when the homepage links directly to that path", async () => {
     const url = origin + "/docs";
-    vi.mocked(httpGet).mockImplementation(async address => address === url
-      ? { ...makeSuccess(final, guide + '<a href="llms.txt">Index</a>'), redirects } : makeFailure(address));
+    vi.mocked(httpGet).mockImplementation(async (address, options) => {
+      if (address !== url) return makeFailure(address);
+      expect(options?.redirectOrigins).toEqual([origin]);
+      return { ok: false, error: { kind: "http_error", statusCode: 302, message: "Redirect outside the allowed origins", url } };
+    });
     const body = '<a href="/docs">Docs</a>';
-    const { check } = await checkDeveloperDocs(origin, body, 100, makeSuccess(origin + "/", body));
-    expect(check.data).toMatchObject({ verifiedUrls: [final] });
+    const home = makeSuccess(origin + "/", body);
+    const { check, routeSources } = await checkDeveloperDocs(origin, body, 100, home);
+    expect(check.data).toMatchObject({ verifiedUrls: [], fetchesComplete: false });
     expect(check.data).not.toHaveProperty("supplementary");
-    expect(vi.mocked(httpGet).mock.calls.map(call => call[0]).filter(address => /llms\.txt|other\.example/.test(address))).toEqual([]);
+    expect(linkedDocWasFetched(routeSources!, home)).toBe(false);
+    expect(vi.mocked(httpGet).mock.calls.filter(([address]) => address === url)).toHaveLength(1);
+  });
+
+  it("reads the link separately when a conventional fetch reached it through another site", async () => {
+    const linked = origin + "/docs/start/";
+    vi.mocked(httpGet).mockImplementation(async (url, options) => {
+      if (url === origin + "/developers") {
+        expect(options?.redirectOrigins).toBeUndefined();
+        return { ...makeSuccess(linked), redirects: [url, "https://other.example/start"] };
+      }
+      if (url === linked) expect(options?.redirectOrigins).toEqual([origin]);
+      return makeFailure(url);
+    });
+    const body = '<a href="/docs/start/">Guide</a>';
+    const home = makeSuccess(origin + "/", body);
+    const { check, routeSources } = await checkDeveloperDocs(origin, body, 100, home);
+    expect(check.data?.verifiedUrls).toEqual([linked]); // independently verified by a conventional probe
+    expect(check.data).not.toHaveProperty("supplementary");
+    expect(linkedDocWasFetched(routeSources!, home)).toBe(false);
+    expect(vi.mocked(httpGet).mock.calls.filter(([address]) => address === linked)).toHaveLength(1);
   });
 
   it("skips external, credential-bearing and query-bearing alternates without following them", async () => {

@@ -112,7 +112,7 @@ export async function readProbe(ctx: ScanContext, purpose: "auth" | "rate", cach
     if (error instanceof SchemaWorkLimit) return null;
     throw error;
   }
-  const timeout = Math.min(ctx.options.timeout ?? 10_000, 5000);
+  const timeout = ctx.options.timeout ?? 10_000;
   const result = cache?.get(selected.probeUrl) ?? httpGet(selected.probeUrl, { timeout, captureFullErrorBody: true });
   cache?.set(selected.probeUrl, result);
   return { selected, result: await result, timeout };

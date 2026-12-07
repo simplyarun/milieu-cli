@@ -12,7 +12,7 @@ export interface RobotsTxtCheckResult {
   transportFailure?: HttpErrorKind;
 }
 
-const DIRECTIVE_PATTERN = /^[ \t]*(?:user-agent|disallow|allow|sitemap)[ \t]*:/im;
+const DIRECTIVE_PATTERN = /^[ \t]*(?:user-agent|disallow|allow|sitemap|crawl-delay|host|clean-param|request-rate)[ \t]*:/im;
 
 /**
  * Fetch and parse robots.txt for the given domain.
@@ -75,13 +75,11 @@ export async function checkRobotsTxt(
     return observation({ id, label, status: "error", detail: `Only part of robots.txt at ${domain} was available` }, inventory);
   }
 
-  if (parsed.ruleCount === 0 && parsed.groups.length === 0) {
-    return observation({ id, label, status: "partial", detail: `robots.txt at ${domain} exists but has no rules` }, inventory, parsed);
-  }
-
   // A clipped URL names a different sitemap, so an over-long one is counted but not stored.
   const sitemaps = parsed.sitemaps.filter(href => href.length <= 2048).slice(0, 32);
-  return observation({ id, label, status: "pass", detail: `robots.txt at ${domain} found with ${parsed.ruleCount} rules`,
+  const hasRules = parsed.ruleCount > 0;
+  return observation({ id, label, status: hasRules ? "pass" : "partial",
+    detail: hasRules ? `robots.txt at ${domain} found with ${parsed.ruleCount} rules` : `robots.txt at ${domain} exists but has no rules`,
     data: { ruleCount: parsed.ruleCount, sitemaps, sitemapsTotal: parsed.sitemapsTotal,
       ...(sitemaps.length < parsed.sitemapsTotal && { sitemapsTruncated: true }) } }, inventory, parsed);
 }

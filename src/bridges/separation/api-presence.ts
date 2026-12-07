@@ -1,4 +1,4 @@
-import { parseReference } from "../../utils/url.js";
+import { parseReference, sameSiteOrigin } from "../../utils/url.js";
 import type { Check } from "../../core/types.js";
 import { HOME_LINKS_SIZE, isMarkdownSource, markdownLinks, relatedHost, sourceDocument, urlSample, type DiscoverySource } from "./published-routes.js";
 
@@ -13,6 +13,7 @@ export function checkApiPresence(
   headers: Record<string, string>,
   graphqlDetected = false,
   baseUrl = "https://source.invalid/",
+  scanUrl = baseUrl,
 ): Check {
   const id = "api_presence";
   const label = "API Presence";
@@ -23,6 +24,7 @@ export function checkApiPresence(
   if (apiHeaders.length) signals.push(`API headers (${apiHeaders.join(", ")})`);
 
   const site = new URL(baseUrl);
+  const scan = new URL(scanUrl);
   const apiLinks = new Set<string>();
   // Markdown links are resolved where they stand, and a relative one under a long page URL records that URL's length:
   // 20,000 of them in an llms.txt of 220 KB once held 160 MB. Links past this many characters are not read.
@@ -30,7 +32,7 @@ export function checkApiPresence(
   function record(url: URL | null) {
     if (!url || !["http:", "https:"].includes(url.protocol) || !relatedHost(url, site) ||
         !/^\/api(?:\/|\.|$)/i.test(url.pathname) || url.username || url.password) return;
-    const link = url.origin === site.origin ? url.pathname : url.origin + url.pathname;
+    const link = sameSiteOrigin(url, scan) ? url.pathname : url.origin + url.pathname;
     if (!apiLinks.has(link) && (room -= link.length + 64) >= 0) apiLinks.add(link);
   }
   for (const source of sources) {

@@ -67,6 +67,12 @@ describe("checkMarkdownNegotiation", () => {
     );
   });
 
+  it.each(["text/markdown, text/markdown", "text/html, Text/Markdown, invalid",
+    'text/markdown; title="article, text/html; revision"'])("recognizes the negotiated type in %s", async header => {
+    mockHttpGet.mockResolvedValue(makeMarkdownSuccess({ headers: { "content-type": header } }));
+    expect((await checkMarkdownNegotiation("https://example.com")).check.status).toBe("pass");
+  });
+
   it("returns pass when server responds with text/markdown", async () => {
     mockHttpGet.mockResolvedValue(makeMarkdownSuccess());
     const result = await checkMarkdownNegotiation("https://example.com");

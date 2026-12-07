@@ -384,7 +384,11 @@ describe("CLI", () => {
   });
 
   // The 80-column row is a control: it shows the ora mock sees a real start.
-  it.each([["control", 80, 1], ["zero-width", 0, 0], ["unknown-width", undefined, 0]])("%s TTY with %j columns starts the spinner %i times", async (_, columns, starts) => {
+  it.each([
+    ["normal", 80, 1, ""], ["no color", 80, 1, "1"],
+    ["zero-width", 0, 0, ""], ["unknown-width", undefined, 0, ""],
+  ] as const)("%s TTY with %j columns starts the spinner %i times", async (_, columns, starts, noColor) => {
+    vi.stubEnv("NO_COLOR", noColor);
     const saved = (["isTTY", "columns"] as const).map(key => [key, Object.getOwnPropertyDescriptor(process.stderr, key)] as const);
     Object.defineProperties(process.stderr, { isTTY: { value: true, configurable: true, writable: true }, columns: { value: columns, configurable: true, writable: true } });
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -397,6 +401,7 @@ describe("CLI", () => {
       }
     }
     expect(mockOra).toHaveBeenCalledTimes(starts);
+    if (starts) expect(mockOra).toHaveBeenCalledWith({ text: "Scanning...", discardStdin: false, ...(noColor && { color: false }) });
     expect(mockScan).toHaveBeenCalledWith("example.com", expect.objectContaining({ onProgress: starts ? expect.any(Function) : undefined }));
     expect(log).toHaveBeenCalledWith("formatted output");
   });

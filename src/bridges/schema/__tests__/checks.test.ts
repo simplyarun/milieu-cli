@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { collectOperations } from "../oas-types.js";
+import { collectOperations, swaggerBasePath } from "../oas-types.js";
 import type { ParsedOpenApiSpec, OasOperation } from "../oas-types.js";
 import { checkOperationIds } from "../operation-ids.js";
 import { checkSchemaTypes } from "../schema-types.js";
@@ -14,6 +14,12 @@ describe("collectOperations", () => {
 
   it("returns empty array for spec with no paths", () => {
     expect(collectOperations({ paths: {} })).toEqual([]);
+  });
+
+  it("collects query operations introduced in OpenAPI 3.2", () => {
+    const paths = { "/items": { query: { operationId: "queryItems" } } };
+    expect(collectOperations({ openapi: "3.2.0", paths })).toEqual([["/items", "query", paths["/items"].query]]);
+    expect(collectOperations({ openapi: "3.1.1", paths })).toEqual([]);
   });
 
   it("collects operations from paths", () => {
@@ -50,6 +56,12 @@ describe("collectOperations", () => {
 });
 
 describe("checkOperationIds", () => {
+  it("reports missing IDs separately from all operations sharing an ID", () => {
+    const paths = { "/a": { post: { operationId: "read" }, get: {} }, "/b": { get: { operationId: "read" } } };
+    expect(checkOperationIds({ paths })).toMatchObject({ status: "fail",
+      detail: "0 of 3 operations have a unique operationId (1 missing, 2 share an id)",
+      data: { missing: 1, shared: 2, duplicateIds: ["read"], duplicateIdsTotal: 1 } });
+  });
   it("returns pass when all operations have operationId", () => {
     const spec: ParsedOpenApiSpec = {
       paths: { "/users": { get: { operationId: "listUsers" }, post: { operationId: "createUser" } } },
@@ -75,6 +87,15 @@ describe("checkOperationIds", () => {
   });
   it("returns fail for undefined spec", () => {
     expect(checkOperationIds(undefined).status).toBe("fail");
+  });
+});
+
+describe("swaggerBasePath", () => {
+  it.each(["EXAMPLE.com", "example.com:443"])("accepts an equivalent authority %s", host => {
+    expect(swaggerBasePath({ host, basePath: "/v1" }, "https://example.com")).toBe("/v1");
+  });
+  it.each(["user@example.com", "example.com/", "example.com:444", "example.com?", "example.com#"])("rejects %s as a same-origin host", host => {
+    expect(swaggerBasePath({ host }, "https://example.com")).toBeNull();
   });
 });
 

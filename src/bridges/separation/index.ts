@@ -1,12 +1,23 @@
 import type { BridgeResult, Check, ScanContext } from "../../core/types.js";
 import { HTML_LIMIT_DETAIL } from "../../utils/html.js";
+import { isHtmlMediaType, isMarkdownMediaType, mediaType } from "../../utils/http-types.js";
 import { incompleteHomepage, unmeasured } from "../standards/probe-evidence.js";
 import { checkApiPresence } from "./api-presence.js";
-import { contractRoutes, linkedDocWasFetched, type DiscoverySource } from "./published-routes.js";
+import { contractRoutes, linkedDocWasFetched, type DiscoverySource, type DocFetch } from "./published-routes.js";
 import { summarizeSeparation } from "./evidence-summary.js";
 import { checkDeveloperDocs } from "./developer-docs.js";
 import { checkSdkReferences } from "./sdk-references.js";
 import { checkWebhookSupport } from "./webhook-support.js";
+
+function unreadDoc({ response, linked }: DocFetch): boolean {
+  if (!response.ok && response.error.kind !== "body_too_large") {
+    // A chain stopped by the origin or hop limit never delivered its destination.
+    return linked === true && response.error.kind === "http_error" &&
+      (response.error.statusCode === undefined || [301, 302, 303, 307, 308].includes(response.error.statusCode));
+  }
+  const type = response.ok ? mediaType(response.headers) : response.error.contentType;
+  return (!type || isHtmlMediaType(type) || isMarkdownMediaType(type)) && (!response.ok || unmeasured(response));
+}
 
 /** Gather integration evidence from the homepage, llms.txt, and verified documentation. */
 export async function runSeparationBridge(
@@ -31,7 +42,7 @@ export async function runSeparationBridge(
   contentSources.push(...devDocsResult.pages);
 
   // Run 3 synchronous pure-function checks with assembled content sources
-  const apiPresenceCheck = checkApiPresence(openApiDetected, contentSources, pageHeaders, graphqlDetected, pageUrl ?? ctx.baseUrl);
+  const apiPresenceCheck = checkApiPresence(openApiDetected, contentSources, pageHeaders, graphqlDetected, pageUrl ?? ctx.baseUrl, ctx.baseUrl);
   const routeEvidence = contractRoutes(openApiCheck, ctx.shared.openApiDocumentUrls ?? [],
     homepage, devDocsResult.routeSources);
   apiPresenceCheck.data = {
@@ -49,10 +60,7 @@ export async function runSeparationBridge(
     openApiHasCallbacks,
   });
 
-  // A rejected Content-Length and a truncated stream both leave a known source unread.
-  const unread = incompleteHomepage(ctx.shared) || !!devDocsResult.routeSources?.docs.some(
-    doc => doc.response.ok ? unmeasured(doc.response) : doc.response.error.kind === "body_too_large",
-  );
+  const unread = incompleteHomepage(ctx.shared) || !!devDocsResult.routeSources?.docs.some(unreadDoc);
   // So does a link inventory that left links out, for the checks that read links.
   const linksCut = contentSources.some(source => source.document?.linksCut);
   const evidence = (check: Check, incomplete = unread): Check => incomplete && check.status === "fail"

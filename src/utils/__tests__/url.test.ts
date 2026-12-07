@@ -2,6 +2,12 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { parseReference, documentBase, normalizeUrl, extractDomain, resolveRedirectUrl, sameSiteOrigin, effectiveOrigin } from "../url.js";
 
 describe("normalizeUrl", () => {
+  it("normalizes an absolute DNS name to the hostname used by its links", () => {
+    expect(normalizeUrl("https://site.test.:8080/docs")).toEqual({
+      ok: true, domain: "site.test", baseUrl: "https://site.test:8080", href: "https://site.test:8080/docs",
+    });
+    expect(normalizeUrl("https://./")).toMatchObject({ ok: true, domain: "." });
+  });
   it("prepends https:// to bare domain", () => {
     const result = normalizeUrl("stripe.com");
     expect(result.ok).toBe(true);

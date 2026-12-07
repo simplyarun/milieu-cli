@@ -20,6 +20,8 @@ export interface HttpError {
   kind: HttpErrorKind;
   message: string;
   statusCode?: number;
+  /** Normalized media type of a response refused for its size, when supplied. */
+  contentType?: string;
   url: string;
 }
 
@@ -41,8 +43,8 @@ export interface HttpFailure {
   ok: false;
   error: HttpError;
   /**
-   * The HTTP response, present only when the failure IS one — a 4xx/5xx
-   * (`http_error`) or bot-protection (`bot_protected`). Absent for
+   * Status, headers and captured body for a 4xx/5xx or bot-protection response.
+   * A POST answered by 3xx also includes its status and headers, with an empty body. Absent for
    * network-level failures (dns, timeout, ssrf_blocked, connection_refused,
    * ssl_error, body_too_large, request_budget_exhausted).
    *
@@ -56,9 +58,24 @@ export interface HttpFailure {
 /** Discriminated union for HTTP responses */
 export type HttpResponse = HttpSuccess | HttpFailure;
 
-/** Lowercase media type without optional parameters. Header names from the client are lowercase. */
+const MIME_ESSENCE = /^[\w!#$%&'*+.^`|~-]+\/[\w!#$%&'*+.^`|~-]+$/;
+
+/** Last valid media type when the client combined repeated fields. Quoted parameters may contain commas. */
 export function mediaType(headers?: Readonly<Record<string, string>>): string {
-  return headers?.["content-type"]?.split(";", 1)[0].trim().toLowerCase() ?? "";
+  const header = headers?.["content-type"];
+  if (!header) return "";
+  let start = 0, quoted = false, last = "";
+  for (let i = 0; i <= header.length; i++) {
+    const char = header[i];
+    if (char === "\\" && quoted) i++;
+    else if (char === '"') quoted = !quoted;
+    else if ((!quoted && char === ",") || i === header.length) {
+      const type = header.slice(start, i).split(";", 1)[0].trim();
+      if (MIME_ESSENCE.test(type)) last = type.toLowerCase();
+      start = i + 1;
+    }
+  }
+  return last;
 }
 
 export function isHtmlMediaType(type: string): boolean {

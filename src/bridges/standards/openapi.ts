@@ -2,7 +2,7 @@ import { parseReference, sameSiteOrigin } from "../../utils/url.js";
 import { mediaType } from "../../utils/http-types.js";
 import {
   CORE_SCHEMA, EVENT_ALIAS, EVENT_DOCUMENT, EVENT_MAPPING, EVENT_POP, EVENT_SEQUENCE, YAMLException,
-  constructFromEvents, defineMappingTag, parseEvents,
+  constructFromEvents, defineMappingTag, mergeTag, parseEvents,
 } from "js-yaml";
 import {
   JSON_MAX_CONTAINERS, OVERSIZED, authDenied, isRecord, missingControl, readJson, spelledWord, unmeasured,
@@ -99,6 +99,16 @@ function specClaim(spec: unknown): { specType: "openapi" | "swagger"; version: s
 
 /** A document that claims to be a spec but is too large or too deeply nested to inspect. */
 const UNINSPECTABLE = Symbol("uninspectable");
+const ALIAS_LIMIT = Symbol("alias limit");
+const MERGE_LIMIT = Symbol("merge key limit");
+const MERGE_SEQUENCE_LIMIT = Symbol("merge sequence limit");
+const REFUSAL_MESSAGES = {
+  [UNINSPECTABLE]: "OpenAPI spec candidate found but too large or too deeply nested to inspect",
+  [ALIAS_LIMIT]: "OpenAPI YAML spec candidate exceeds the limit of 64 alias uses",
+  [MERGE_LIMIT]: "OpenAPI YAML spec candidate exceeds the merge work limit of 10,000 mappings and keys",
+  [MERGE_SEQUENCE_LIMIT]: "OpenAPI YAML spec candidate exceeds the limit of 100 mappings in a merge sequence",
+};
+type SpecRefusal = keyof typeof REFUSAL_MESSAGES;
 /** Every document specClaim accepts names one of its keys, so a body without either word is not parsed. */
 const SPEC_KEY = new RegExp(`${spelledWord("openapi")}|${spelledWord("swagger")}`);
 const SPEC_CLAIM = /^[ \t]*(?:\{[ \t]*)?["']?(?:openapi["']?[ \t]*:[ \t]*["']?3\.\d+\.\d+(?:-[\w.-]+)?|swagger["']?[ \t]*:[ \t]*(?:["']?2\.0|2))["']?(?=[ \t]*(?:$|#|[,}]))/m;
@@ -258,7 +268,7 @@ function yamlNodes(body: string): number {
 // `responses`, reserves an array of up to 4 KB: a spec of 30,000 operations came to more than the heap. Here every
 // key takes a prefix, so none is an index, and the document is written out as JSON text instead of kept.
 const KEY = "\0";
-const SPEC_SCHEMA = CORE_SCHEMA.withTags(defineMappingTag<Record<string, unknown>>("tag:yaml.org,2002:map", {
+const SPEC_SCHEMA = CORE_SCHEMA.withTags(mergeTag, defineMappingTag<Record<string, unknown>>("tag:yaml.org,2002:map", {
   create: () => ({}),
   addPair(mapping, key, value) {
     if (key !== null && typeof key === "object") return "a mapping key must be a scalar";
@@ -323,12 +333,12 @@ function writeJson(root: unknown, bodyLength: number): string | undefined {
   return within ? chunks.join("") + parts.join("") : undefined;
 }
 
-/** A YAML body as JSON text. Null when it is not a spec; UNINSPECTABLE when it claims to be one past a bound. */
-function yamlAsJson(body: string): string | typeof UNINSPECTABLE | null {
+/** A YAML body as JSON text, or its refusal reason when a claimed spec exceeds a bound. */
+function yamlAsJson(body: string): string | SpecRefusal | null {
   // Nothing was built past these bounds, so only the raw text can show what the body claimed to be.
   // Best effort: a line-anchored regex cannot see YAML structure, so a nested or quoted look-alike also matches,
   // and a key that is tagged, anchored, escaped or explicit does not.
-  const refused = () => SPEC_CLAIM.test(body) ? UNINSPECTABLE : null;
+  const refused = (reason: SpecRefusal = UNINSPECTABLE) => SPEC_CLAIM.test(body) ? reason : null;
   if (yamlNodes(body) > YAML_MAX_ESTIMATE) return refused();
   let document: unknown;
   try {
@@ -355,10 +365,15 @@ function yamlAsJson(body: string): string | typeof UNINSPECTABLE | null {
         return value;
       },
     });
-    [document] = constructFromEvents(once, { source: body, schema: SPEC_SCHEMA, maxAliases: 64 });
+    [document] = constructFromEvents(once, { source: body, schema: SPEC_SCHEMA, maxAliases: 64, maxTotalMergeKeys: 10_000 });
   } catch (error) {
     // Anchored on the reason: the message quotes the lines around the error and other reasons quote tag names, all site-controlled.
-    if (error instanceof YAMLException && /^(?:aliases exceeded maxAliases|nesting exceeded maxDepth) /.test(error.reason)) return refused();
+    if (error instanceof YAMLException) {
+      if (error.reason.startsWith("aliases exceeded maxAliases ")) return refused(ALIAS_LIMIT);
+      if (error.reason.startsWith("merge keys exceeded maxTotalMergeKeys ")) return refused(MERGE_LIMIT);
+      if (error.reason === "abnormal merge sequence size") return refused(MERGE_SEQUENCE_LIMIT);
+      if (error.reason.startsWith("nesting exceeded maxDepth ")) return refused();
+    }
     return null;
   }
   quoteSwagger(document, KEY);
@@ -370,7 +385,7 @@ function yamlAsJson(body: string): string | typeof UNINSPECTABLE | null {
   return writeJson(document, body.length) ?? (hasCycle(document) ? null : UNINSPECTABLE);
 }
 
-function readYamlSpec(body: string): SpecDocument | typeof UNINSPECTABLE | null {
+function readYamlSpec(body: string): SpecDocument | SpecRefusal | null {
   const text = yamlAsJson(body);
   if (typeof text !== "string") return text;
   // Parsed only here, with the document js-yaml built out of reach: the two together are more than a bridge should hold.
@@ -386,7 +401,7 @@ function readAsYaml(response: HttpSuccess, path: string): boolean {
   return YAML_TYPES.has(ct) || ct.endsWith("+yaml") || /\.ya?ml$/i.test(path);
 }
 
-function detectSpec(response: HttpSuccess, path: string): OpenApiResult | typeof UNINSPECTABLE | null {
+function detectSpec(response: HttpSuccess, path: string): OpenApiResult | SpecRefusal | null {
   if (partialBody(response) || HTML_TYPES.has(mediaType(response.headers))) return null;
   const yaml = readAsYaml(response, path);
   const json = response.body.trimStart().startsWith("{");
@@ -395,7 +410,7 @@ function detectSpec(response: HttpSuccess, path: string): OpenApiResult | typeof
   if (!SPEC_KEY.test(response.body)) return null;
   // JSON is read as JSON at a YAML path too, to the bounds it has at a JSON path. What is not JSON is YAML there.
   const read = (json ? readJsonSpec(response.body, yaml) : null) ?? (yaml ? readYamlSpec(response.body) : null);
-  if (read === null || read === UNINSPECTABLE) return read;
+  if (read === null || typeof read === "symbol") return read;
   const { spec } = read;
   const claim = specClaim(spec);
   if (!claim || !isRecord(spec)) return null;
@@ -443,13 +458,13 @@ const SPEC_URL_PATTERNS = [
   // 4. ReDoc spec-url attribute: <redoc spec-url="/api/openapi.json">
   /(?:spec-url|data-spec-url)\s*=\s*["']([^"']+)["']/g,
   // 5. Generic spec path (relative): "/some-path/openapi.json"
-  /["'](\/[^"']*(?:openapi|swagger)\.(?:json|yaml))["']/g,
+  /["'](\/[^"']*(?:openapi|swagger)\.(?:json|ya?ml))["']/g,
   // 6. Generic spec URL (absolute): "https://host/path/openapi.json"
-  /["'](https?:\/\/[^"']*(?:openapi|swagger)\.(?:json|yaml))["']/g,
+  /["'](https?:\/\/[^"']*(?:openapi|swagger)\.(?:json|ya?ml))["']/g,
   // 7. fetch() call to JSON/YAML (Flasgger pattern): fetch("/spec.json")
-  /fetch\(\s*["']([^"']+\.(?:json|yaml))["']\s*\)/g,
+  /fetch\(\s*["']([^"']+\.(?:json|ya?ml))["']\s*\)/g,
   // 8. Unquoted spec URLs in JS (template literals, config strings)
-  /(https?:\/\/[^\s,`"'<>]+(?:openapi|swagger)\.(?:json|yaml))|https?:\/\/[^\s,`"'<>]*/g,
+  /(https?:\/\/[^\s,`"'<>]+(?:openapi|swagger)\.(?:json|ya?ml))|https?:\/\/[^\s,`"'<>]*/g,
 ];
 
 // The quoted value runs to the next quote, so testing it for "swagger" once avoids nested backtracking.
@@ -619,11 +634,11 @@ async function discoverSelfHosted(
     return response;
   };
   // A readable spec elsewhere still wins over a candidate too large to inspect.
-  let uninspectable = false;
+  let refusal: string | undefined;
   const detect = (response: HttpSuccess, path: string) => {
     const result = detectSpec(response, path);
-    if (result !== UNINSPECTABLE) return result;
-    uninspectable = true;
+    if (typeof result !== "symbol") return result;
+    refusal ??= REFUSAL_MESSAGES[result];
     return null;
   };
 
@@ -761,16 +776,15 @@ async function discoverSelfHosted(
 
   // Phase 6: Budget starvation is not evidence of absence — probes that
   // never ran cannot prove the spec is missing.
-  if (uninspectable || budgetDenied || unavailable) {
+  if (refusal || budgetDenied || unavailable) {
     return {
       check: {
         id,
         label,
         status: "error",
         data: { measured: false },
-        detail: uninspectable ? "OpenAPI spec candidate found but too large or too deeply nested to inspect"
-          : budgetDenied ? "OpenAPI discovery incomplete: scan request budget exhausted"
-          : "OpenAPI discovery incomplete: one or more sources could not be fully read",
+        detail: refusal ?? (budgetDenied ? "OpenAPI discovery incomplete: scan request budget exhausted"
+          : "OpenAPI discovery incomplete: one or more sources could not be fully read"),
       },
       detected: false,
       hasWebhooks: false,
@@ -799,7 +813,7 @@ export async function withRegistry(
   local: OpenApiResult, baseUrl: string, timeout?: number, enabled = true,
 ): Promise<OpenApiResult> {
   if (local.detected) return local;
-  const specUrl = enabled ? await lookupApisGuru(httpGet, new URL(baseUrl).hostname, timeout) : undefined;
+  const specUrl = enabled ? await lookupApisGuru(httpGet, new URL(baseUrl).hostname.replace(/\.$/, "").replace(/^www\./, ""), timeout) : undefined;
   if (!specUrl) {
     const registryState = !enabled ? "disabled" : specUrl === null ? "unlisted" : "unavailable";
     const data = { ...local.check.data, registryState };

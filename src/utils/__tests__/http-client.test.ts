@@ -406,6 +406,12 @@ describe("httpGet", () => {
       }
     });
 
+    it("preserves an uncoded cause from fetch", async () => {
+      fetchSpy.mockRejectedValueOnce(new TypeError("fetch failed", { cause: new Error("bad port") }));
+      expect(await httpGet("https://example.com:6000")).toMatchObject({ ok: false,
+        error: { kind: "unknown", message: "TypeError: fetch failed: bad port" } });
+    });
+
     it.each(["file:///example.txt", "https://user:pass@example.com"])(
       "rejects unsupported URLs before DNS: %s", async (url) => {
         expect((await httpGet(url)).ok).toBe(false);
@@ -606,6 +612,34 @@ describe("httpGet", () => {
   // Redirect tests
   // -----------------------------------------------------------------------
   describe("redirect handling", () => {
+    it("decodes a UTF-8 Location before resolving the target", async () => {
+      const origin = "https://example.com";
+      mockResolveRedirectUrl.mockReturnValueOnce({ ok: true, url: origin + "/docs/caf%C3%A9" });
+      fetchSpy.mockResolvedValueOnce(mockResponse({ status: 301, headers: { location: Buffer.from("/docs/café").toString("latin1") } }))
+        .mockResolvedValueOnce(mockResponse({}));
+      expect(await httpGet(origin)).toMatchObject({ ok: true });
+      expect(mockResolveRedirectUrl).toHaveBeenCalledWith("/docs/café", origin);
+    });
+
+    it("stops a linked docs redirect before requesting an origin outside its allowlist", async () => {
+      const origin = "https://example.com";
+      mockResolveRedirectUrl.mockReturnValueOnce({ ok: true, url: origin + "/docs/start/" })
+        .mockReturnValueOnce({ ok: true, url: "https://other.example/guide" });
+      fetchSpy.mockResolvedValueOnce(mockResponse({ status: 301, headers: { location: "/docs/start/" } }))
+        .mockResolvedValueOnce(mockResponse({ status: 302, headers: { location: "//other.example/guide" } }));
+      expect(await httpGet(origin + "/docs/start", { redirectOrigins: [origin] })).toMatchObject({
+        ok: false, error: { kind: "http_error", statusCode: 302, url: origin + "/docs/start/" },
+      });
+      expect(fetchSpy.mock.calls.map(call => call[0])).toEqual([origin + "/docs/start", origin + "/docs/start/"]);
+    });
+
+    it("returns redirect headers to a POST caller without following the redirect or reading its body", async () => {
+      fetchSpy.mockResolvedValueOnce(mockResponse({ status: 308, headers: { location: "/graphql/" }, body: "ignored" }));
+      expect(await httpGet("https://example.com/graphql", { method: "POST", body: "{}" })).toMatchObject({
+        ok: false, response: { status: 308, headers: { location: "/graphql/" }, body: "" },
+      });
+      expect(fetchSpy).toHaveBeenCalledOnce();
+    });
     it("follows redirect and returns success with redirects array", async () => {
       mockResolveRedirectUrl.mockReturnValueOnce({
         ok: true,
@@ -916,14 +950,15 @@ describe("httpGet", () => {
       fetchSpy.mockResolvedValueOnce(
         mockResponse({
           status: 200,
-          headers: { "content-length": "10000000" }, // 10MB
+          headers: { "content-length": "10000000", "content-type": "application/pdf" },
         }),
       );
 
       const result = await httpGet("https://example.com", { maxBodyBytes: 5 * 1024 * 1024 });
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.error.kind).toBe("body_too_large");
+        expect(result.error).toMatchObject({ kind: "body_too_large", contentType: "application/pdf" });
+        expect(result.response).toBeUndefined();
       }
     });
 

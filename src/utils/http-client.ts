@@ -3,6 +3,7 @@ import type {
   ScanOptions,
 } from "../core/types.js";
 import type { HttpFailure, HttpResponse, HttpSuccess } from "./http-types.js";
+import { mediaType } from "./http-types.js";
 import { validateDns, type DnsCache } from "./ssrf.js";
 import { readBodyBytes, readBodyStream } from "./response-body.js";
 import { MAX_URL_LENGTH, parseHttpUrl, resolveRedirectUrl } from "./url.js";
@@ -166,6 +167,8 @@ export interface HttpGetOptions {
   retry?: boolean;
   /** Maximum number of redirects to follow (default: 5) */
   maxRedirects?: number;
+  /** When supplied, follow redirects only to these origins. */
+  redirectOrigins?: readonly string[];
   /** Maximum response body size in bytes (default: 5MB) */
   maxBodyBytes?: number;
   /** Keep up to maxBodyBytes for probes that inspect complete rejection bodies. Other probes capture at most 64 KiB. */
@@ -220,7 +223,8 @@ function classifyFetchError(error: unknown, url: string): HttpFailure {
     }
     return { ok: false, error: { kind: "unknown", message: `${String(error)} (${code})`, url } };
   }
-  return { ok: false, error: { kind: "unknown", message: String(error), url } };
+  const message = cause !== error && cause instanceof Error && cause.message ? `${String(error)}: ${cause.message}` : String(error);
+  return { ok: false, error: { kind: "unknown", message, url } };
 }
 
 // ---------------------------------------------------------------------------
@@ -251,6 +255,7 @@ interface FetchInternalOptions {
   method: "GET" | "HEAD" | "POST";
   timeout: number;
   maxRedirects: number;
+  redirectOrigins?: readonly string[];
   maxBodyBytes: number;
   captureFullErrorBody?: boolean;
   dnsCache: DnsCache;
@@ -323,11 +328,15 @@ async function fetchOnce(
 
       // Only follow redirect statuses, and only for GET and HEAD requests.
       if (response.status >= 300 && response.status < 400) {
-        const location = response.headers.get("location");
+        const header = response.headers.get("location");
+        // Undici exposes header bytes as Latin-1. Redirect targets are interpreted as UTF-8.
+        const location = header && /[^\x00-\x7f]/.test(header) ? Buffer.from(header, "latin1").toString("utf8") : header;
         if (options.method === "POST" || !location || ![301, 302, 303, 307, 308].includes(response.status)) {
           return {
             ok: false,
             error: { kind: "http_error", message: `HTTP ${response.status} ${response.statusText}`, statusCode: response.status, url: currentUrl },
+            ...(options.method === "POST" && { response: { status: response.status,
+              headers: { ...headersToRecord(response.headers), ...(location && { location }) }, body: "" } }),
           };
         }
         const resolved = resolveRedirectUrl(location, currentUrl);
@@ -350,7 +359,12 @@ async function fetchOnce(
           };
         }
 
-        if (new URL(resolved.url).origin !== new URL(currentUrl).origin) {
+        const nextOrigin = new URL(resolved.url).origin;
+        if (options.redirectOrigins && !options.redirectOrigins.includes(nextOrigin)) {
+          return { ok: false, error: { kind: "http_error", message: "Redirect outside the allowed origins",
+            statusCode: response.status, url: currentUrl } };
+        }
+        if (nextOrigin !== new URL(currentUrl).origin) {
           headers = Object.fromEntries(Object.entries(headers).filter(([key]) =>
             !["authorization", "proxy-authorization", "cookie", "host"].includes(key.toLowerCase()),
           ));
@@ -394,21 +408,19 @@ async function fetchOnce(
 
       // Check Content-Length before reading
       const contentLength = response.headers.get("content-length");
-      if (contentLength && parseInt(contentLength, 10) > options.maxBodyBytes) {
-        return {
-          ok: false,
+      const tooLarge = (): HttpFailure => {
+        const contentType = mediaType(headerRecord);
+        return { ok: false,
           error: { kind: "body_too_large", message: `Response body exceeds ${options.maxBodyBytes} bytes`, url: currentUrl,
-            statusCode: response.status },
+            statusCode: base.status, ...(contentType && { contentType }) },
         };
-      }
+      };
+      if (contentLength && parseInt(contentLength, 10) > options.maxBodyBytes) return tooLarge();
 
       // Stream body with early cancellation at maxBodyBytes and hard timeout
       if (binary) {
         const bytes = await readBodyBytes(response, options.maxBodyBytes, signal);
-        if (bytes === null) {
-          return { ok: false, error: { kind: "body_too_large", message: `Response body exceeds ${options.maxBodyBytes} bytes`, url: currentUrl,
-            statusCode: response.status } };
-        }
+        if (bytes === null) return tooLarge();
         return { ...base, body: bytes };
       }
       return { ...base, ...await readBodyStream(response, options.maxBodyBytes, signal) };
@@ -530,6 +542,7 @@ export async function httpGet(
     method,
     timeout,
     maxRedirects,
+    redirectOrigins: options?.redirectOrigins,
     maxBodyBytes,
     captureFullErrorBody: options?.captureFullErrorBody,
     dnsCache,
@@ -566,7 +579,7 @@ export async function httpGetBytes(
   const headers = { "User-Agent": USER_AGENT, ...(options?.headers ?? {}) };
   const start = performance.now();
   const result = await fetchWithRetry(url, {
-    method: "GET", timeout, maxRedirects, maxBodyBytes, dnsCache, coordinator, headers,
+    method: "GET", timeout, maxRedirects, redirectOrigins: options?.redirectOrigins, maxBodyBytes, dnsCache, coordinator, headers,
     retry: options?.retry,
     signal: options?.signal && context?.signal ? AbortSignal.any([options.signal, context.signal]) : options?.signal ?? context?.signal,
   }, true);

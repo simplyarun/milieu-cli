@@ -22,7 +22,7 @@ export function checkVersioningSignal(spec: ParsedOpenApiSpec | undefined, conte
     ({ id, label, status, detail: `${source} (value exceeds display limit)`, data: { signal, value: null, valueOmitted: true } });
   let longPath = false;
   for (const path of paths) {
-    if (path.startsWith("/") && !path.startsWith("//") && /\/v\d+(?:[.-]\d+)*(?:\/|$)/i.test(path)) {
+    if (path.startsWith("/") && !path.startsWith("//") && /\/v\d+(?:[.-]\d+)*(?:(?:alpha|beta|rc)\d*)?(?:\/|$)/i.test(path)) {
       // A shorter versioned path is reportable evidence for the same signal.
       if (path.length > 2048) { longPath = true; continue; }
       return { id, label, status: "pass", detail: `Path-based versioning detected: ${path}`, data: { signal: "path", value: path } };

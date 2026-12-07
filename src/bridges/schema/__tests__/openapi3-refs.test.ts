@@ -28,7 +28,7 @@ describe("OpenAPI 3 reference observations", () => {
       securitySchemes: { token: { type: "http", scheme: "bearer" } }, pathItems: { Items: item },
     } };
     const inline = await evaluateSpec({ ...spec, paths: { "/items": item } });
-    const referenced = { ...spec, paths: { "/items": ref("#/components/pathItems/Items") } };
+    const referenced = { ...spec, paths: { "/items": { ...ref("#/components/pathItems/Items"), "x-internal": false } } };
     const result = await evaluateSpec(referenced);
     expect(inline.score).toBe(60);
     expect(result.checks).toEqual(inline.checks);
@@ -135,6 +135,20 @@ describe("OpenAPI 3 reference observations", () => {
     expect(booleanTarget.checks[4].status).toBe("pass");
     expect(older.checks[4].status).toBe("fail");
     expect(unknown.checks[4].status).toBe("error");
+  });
+
+  it("grades annotated OpenAPI 3.1 schema references like their inline equivalents", async () => {
+    const components = { schemas: {
+      Field: { type: "string", description: "Display color" },
+      Input: { ...payload, properties: { color: { ...ref("#/components/schemas/Field"),
+        default: "blue", deprecated: true, "x-order": 1 } }, required: ["color"] },
+    } };
+    const newer = await evaluate({ requestBody: media({ ...ref("#/components/schemas/Input"), examples: [{ color: "red" }] }) },
+      components, {}, "3.1.0");
+    const inline = await evaluate({ requestBody: media({ ...payload, properties: { color: components.schemas.Field }, required: ["color"] }) },
+      {}, {}, "3.1.0");
+    expect(newer.checks).toEqual(inline.checks);
+    expect(inline.score).toBe(100);
   });
 
   it.each([true, false])("keeps inline and referenced OpenAPI 3.1 boolean payloads (%s) equivalent", async value => {

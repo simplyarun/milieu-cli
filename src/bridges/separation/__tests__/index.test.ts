@@ -118,6 +118,7 @@ describe("runSeparationBridge", () => {
       expect.any(Object),
       expect.any(Boolean),
       expect.any(String),
+      ctx.baseUrl,
     );
   });
 
@@ -138,6 +139,7 @@ describe("runSeparationBridge", () => {
       expect.any(Object),
       expect.any(Boolean),
       expect.any(String),
+      ctx.baseUrl,
     );
     // checkSdkReferences: 1st arg is ContentSource[]
     expect(checkSdkReferences).toHaveBeenCalledWith(expectedSources.map(source => expect.objectContaining(source)), expect.any(Object));
@@ -171,6 +173,7 @@ describe("runSeparationBridge", () => {
       headers,
       expect.any(Boolean),
       expect.any(String),
+      ctx.baseUrl,
     );
   });
 
@@ -226,6 +229,7 @@ describe("runSeparationBridge", () => {
       {},
       expect.any(Boolean),
       expect.any(String),
+      ctx.baseUrl,
     );
   });
 
@@ -239,6 +243,7 @@ describe("runSeparationBridge", () => {
       expect.any(Object),
       expect.any(Boolean),
       expect.any(String),
+      ctx.baseUrl,
     );
   });
 
@@ -278,6 +283,7 @@ describe("runSeparationBridge", () => {
       expect.any(Object),
       expect.any(Boolean),
       expect.any(String),
+      ctx.baseUrl,
     );
   });
 
@@ -354,6 +360,18 @@ describe("runSeparationBridge", () => {
     expect(await statuses(complete, [{ ...denied, response: { ok: false, error: { ...denied.response.error, kind: "body_too_large" } } }])).toEqual([
       ["error", unread], ["fail", undefined], ["error", unread], ["pass", undefined]]);
     expect(await statuses(complete, [denied, truncated])).toEqual([
+      ["error", unread], ["fail", undefined], ["error", unread], ["pass", undefined]]);
+    const pdf = "application/pdf";
+    const oversizedPdf = { ...denied, response: { ok: false as const, error: {
+      ...denied.response.error, kind: "body_too_large" as const, contentType: pdf, statusCode: 200 } } };
+    const truncatedPdf = { ...truncated, response: { ...truncated.response, headers: { "content-type": pdf } } };
+    for (const doc of [oversizedPdf, truncatedPdf]) {
+      expect(await statuses(complete, [doc])).toEqual(await statuses(complete));
+    }
+    const refusedRedirect = { ...denied, response: { ...denied.response, error: { ...denied.response.error,
+      statusCode: 302, message: "Redirect outside the allowed origins" } } };
+    expect(await statuses(complete, [refusedRedirect])).toEqual(await statuses(complete));
+    expect(await statuses(complete, [{ ...refusedRedirect, linked: true }])).toEqual([
       ["error", unread], ["fail", undefined], ["error", unread], ["pass", undefined]]);
     expect(await statuses({ pageBody: "", pageResponse: { ...page, body: "", bodyIncomplete: true }, pageOverHtmlLimit: true })).toEqual([
       ["error", "Homepage markup exceeds the parser's inspection limit"], ["fail", undefined],

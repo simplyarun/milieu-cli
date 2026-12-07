@@ -40,6 +40,16 @@ const FULL_SPEC = {
 };
 
 describe("runSchemaBridge", () => {
+  it("resolves inherited Swagger parameters once per operation within a shared inspection budget", async () => {
+    const params = Array.from({ length: 6 }, (_, i) => ({ name: "filter" + i, in: "query", description: "Filter" }));
+    const pathItem = { parameters: params.map(({ name }) => ({ $ref: "#/parameters/" + name })),
+      get: {}, post: {}, put: {}, patch: {}, delete: {} };
+    const swagger = { swagger: "2.0", paths: { "/items": pathItem, "/groups": pathItem },
+      parameters: Object.fromEntries(params.map(param => [param.name, param])) };
+    const result = await runSchemaBridge(makeCtx(swagger), new SchemaWorkBudget(650));
+    expect(result.status).toBe("evaluated");
+    expect(result.checks.find(c => c.id === "schema_descriptions")?.data).toEqual({ sampled: 12, withDescription: 12 });
+  });
   it("withholds the entire score when shared schema inspection exhausts its budget", async () => {
     const limited = await runSchemaBridge(makeCtx(FULL_SPEC), new SchemaWorkBudget(12));
     expect(limited).toMatchObject({ status: "not_evaluated", score: null, checks: [], message: "OpenAPI inspection exceeded its work limit" });

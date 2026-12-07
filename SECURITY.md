@@ -8,7 +8,7 @@ Only the latest published version receives security patches. Given the project's
 
 **Please do not open a public GitHub issue for security vulnerabilities.**
 
-Report privately through [GitHub private vulnerability reporting](https://github.com/simplyarun/milieu-cli/security/advisories/new). You can also email **regents_lotus9w@icloud.com**. Include the following details.
+Report privately through [GitHub private vulnerability reporting](https://github.com/simplyarun/milieu-cli/security/advisories/new). Include the following details.
 
 - A description of the vulnerability
 - Steps to reproduce or a proof-of-concept
@@ -49,7 +49,7 @@ Since the tool fetches arbitrary URLs, Server-Side Request Forgery is the most r
 
 ### Resource Limits
 
-- **Response size.** The HTTP client streams responses and applies a default limit of 5 MiB. Some probes use smaller limits. The client retains at most 64 KiB of an HTTP error body.
+- **Response size.** The HTTP client streams responses and applies a default limit of 5 MiB. Some probes use smaller limits. The client retains at most 64 KiB of an HTTP error body, except for the authentication and rate-limit probe and the GraphQL probe. Those probes can retain error bodies up to the 5 MiB response limit.
 - **Time.** Each HTTP attempt has a default 10-second timeout, configurable with `--timeout <ms>`. Use `--deadline <ms>` to cap an entire scan, including DNS, queueing, redirects, retries and bridge work.
 - **Body analysis.** Each scan bridge runs in a worker with a 60-second wall-clock limit, including its HTTP requests. Each worker requests V8 limits of 128 MiB for the old generation and 16 MiB for the young generation. A worker refuses to analyze input if its effective V8 heap limit exceeds 160 MiB. If this happens, run the CLI without overrides such as `--max-old-space-size`, including flags in `NODE_OPTIONS`. These settings govern JavaScript heap use. Native allocations, buffers and total process memory have separate costs.
 - **Worker messages.** Before handing data to the parent, each worker charges strings and objects against a 64 KiB budget per outbound probe and a 2 MiB budget per bridge result. A probe request over its budget fails as a request that was never sent, and the bridge continues. Serialized evidence passed between bridges is capped at 48 MiB. A bridge that exceeds an analysis limit is recorded as `not_evaluated`.
@@ -70,6 +70,6 @@ The following are **not** considered vulnerabilities for this project:
 - **No secrets or credentials** — scan requests use public, unauthenticated resources
 - **No persistent storage** — scan keeps its request cache in memory
 - **Runtime dependencies.** The CLI uses `chalk`, `commander` and `ora`. The HTTP client uses `undici` for fetching and connection pinning. `js-yaml` reads YAML documents, and `parse5` parses HTML link evidence.
-- **Registry discovery.** When direct OpenAPI discovery is unsuccessful, Milieu can send the scanned hostname to the public APIs.guru registry. Use `--no-registry-lookup` or `registryLookup: false` to keep that lookup disabled.
+- **Registry discovery.** When direct OpenAPI discovery is unsuccessful, Milieu can send the scanned hostname to the public APIs.guru registry after removing one trailing dot and one leading `www.`. Use `--no-registry-lookup` or `registryLookup: false` to keep that lookup disabled.
 - **Saved reports.** Raw scan JSON and detailed local comparisons can contain original URLs, response-derived text and internal resource names. The shareable Markdown renderer selects structured evidence and limits output size. Check any origins or resource names before posting publicly.
 - **No network listeners** — the tool is purely an outbound client; it never binds to a port

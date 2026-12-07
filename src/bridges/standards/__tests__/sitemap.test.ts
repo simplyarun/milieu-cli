@@ -423,6 +423,37 @@ describe("checkSitemap", () => {
     expect(mockHttpGet).toHaveBeenCalledTimes(5);
   });
 
+  it("retains at most three preferred and three other children, even across repeated entries", async () => {
+    const base = "https://example.com";
+    const children = Array.from({ length: 24 }, (_, i) => base + (i < 12 ? "/part-" : "/docs-") + i + ".xml");
+    const index = makeSitemapIndex([...children, children[0], children[9]]);
+    mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce(makeSuccess(index));
+    mockHttpGetBytes.mockResolvedValue(make404());
+    const adds = vi.spyOn(Set.prototype, "add");
+    let retained: unknown[];
+    let result;
+    try {
+      result = await checkSitemap(base, []);
+      retained = adds.mock.calls.filter(([value]) => typeof value === "string" && /\/(?:part|docs)-\d+\.xml$/.test(value));
+    } finally {
+      adds.mockRestore();
+    }
+    expect(retained).toHaveLength(6);
+    expect(result.check.data).toMatchObject({ childSitemapsTotal: 25, childSitemapsFetched: 3, truncated: true });
+    expect(mockHttpGet.mock.calls.slice(-3).map(([url]) => url)).toEqual(children.slice(12, 15));
+  });
+
+  it("does not fetch a child already read through robots.txt or mislabel an empty child", async () => {
+    const child = "https://example.com/section.xml";
+    mockHttpGet.mockImplementation(async url => url === child ? makeSuccess(makeSitemap([]))
+      : new URL(url).pathname === "/sitemap.xml" ? makeSuccess(makeSitemapIndex([child])) : make404());
+    mockHttpGetBytes.mockResolvedValue(make404());
+    const result = await checkSitemap("https://example.com", [child]);
+    expect(mockHttpGet.mock.calls.filter(([url]) => url === child)).toHaveLength(1);
+    expect(result.check).toMatchObject({ detail: "Sitemap found but contains no inspected page URLs",
+      data: { childSitemapsTotal: 0, childSitemapsFetched: 0, truncated: false } });
+  });
+
   it("filters out cross-origin URLs from sitemap content", async () => {
     const sitemap = makeSitemap([
       "https://example.com/page1",

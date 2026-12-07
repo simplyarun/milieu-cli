@@ -10,7 +10,11 @@ Check IDs are saved-report keys. Use a unique lower-case snake_case ID for a new
 
 ## Publish a release
 
-The manual **Publish package** workflow accepts the exact version already in `package.json` on the default branch. Enter the SHA-256 of the tarball you qualified in `qualified_sha256`. The workflow runs CI and publishes only if that digest matches the package tested on all three operating systems. Prereleases use the npm `next` tag. Stable versions use `latest`.
+Open the successful **CI** push run for the release commit on the default branch. Its native installation jobs print the SHA-256 of the tarball tested on Linux, macOS and Windows. Download the `candidate-tarball` artifact and confirm the SHA-256 of the enclosed `.tgz` matches those results.
+
+For a public GitHub release, tag that commit with the stable package version (for example, `v0.5.1`). Attach the verified `.tgz` and include its SHA-256 digest in the release.
+
+To publish to npm, dispatch **Publish package** on the default branch with the version in `package.json`, the numeric `ci_run_id` from that CI run's URL and the confirmed digest in `qualified_sha256`. The workflow verifies the run and commit, downloads the same artifact, and checks its digest before publishing. CI retains the artifact for seven days. Stable versions use the npm `latest` tag and prereleases use `next`.
 
 Before first use, configure the package's npm trusted publisher for this repository, GitHub Actions workflow `release.yml`, and environment `npm-publish`. Configure reviewers for that environment to control publication. The hosted publish job requests an OIDC token and produces npm provenance. [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
 

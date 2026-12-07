@@ -1,16 +1,16 @@
 import type { Check } from "../../core/types.js";
 import type { ParsedOpenApiSpec } from "./oas-types.js";
 import { collectOperations } from "./oas-types.js";
-import { requestSchemas, schemaForFields, type SchemaWorkBudget } from "./schema-sources.js";
+import { inspectRequests, schemaForFields, type SchemaWorkBudget } from "./schema-sources.js";
 
-export function checkRequiredFields(spec: ParsedOpenApiSpec | undefined, ops = collectOperations(spec), budget?: SchemaWorkBudget): Check {
-  budget?.charge(ops.length);
+export function checkRequiredFields(spec: ParsedOpenApiSpec | undefined, requests = inspectRequests(spec, collectOperations(spec)), budget?: SchemaWorkBudget): Check {
+  budget?.charge(requests.length);
   const id = "schema_required_fields";
   const label = "Required Fields";
   let schemasWithProperties = 0;
   let withRequired = 0;
-  for (const [path, , op] of ops) {
-    for (const raw of requestSchemas(spec, path, op, budget)) {
+  for (const { schemas } of requests) {
+    for (const raw of schemas) {
       const schema = schemaForFields(spec, raw, budget);
       if (!schema) return { id, label, status: "error", detail: "Could not inspect all request fields due to a reference or schema composition" };
       const fieldCount = Object.keys(schema.properties ?? {}).length;

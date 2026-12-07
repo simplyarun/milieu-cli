@@ -95,6 +95,47 @@ describe("OpenAPI spec claim before parsing", () => {
     expect((await checkOpenApi("https://example.com", undefined, [], false)).check).toMatchObject({ status: "fail", data: { measured: true } });
   });
 
+  it("exposes merged YAML responses to later bridges with explicit overrides preserved", async () => {
+    const body = `openapi: 3.1.0
+x-errors: &errors
+  "400": {description: Invalid}
+  "404": {description: Missing}
+paths:
+  /items:
+    get:
+      responses:
+        <<: *errors
+        "400": {description: Invalid item}
+        "200": {description: OK}
+`;
+    mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce(makeSuccess({ headers: { "content-type": "text/yaml" }, body }));
+    const result = await checkOpenApi("https://example.com", undefined, [], false);
+    expect(JSON.parse(result.specText!).paths["/items"].get.responses).toEqual({
+      200: { description: "OK" }, 400: { description: "Invalid item" }, 404: { description: "Missing" },
+    });
+  });
+
+  it.each([
+    [1, 65, "64 alias uses"],
+    [201, 50, "10,000 mappings and keys"],
+  ])("reports the YAML refusal when merging %i keys into %i mappings", async (keys, copies, reason) => {
+    const entries = Array.from({ length: keys }, (_, i) => `  k${i}: ${i}`).join("\n");
+    const merged = Array.from({ length: copies }, (_, i) => `x-copy${i}: {<<: *defaults}`).join("\n");
+    const body = `openapi: 3.1.0\npaths: {}\nx-defaults: &defaults\n${entries}\n${merged}`;
+    mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce(makeSuccess({ headers: { "content-type": "text/yaml" }, body }));
+    expect((await checkOpenApi("https://example.com", undefined, [], false)).check).toMatchObject({
+      status: "error", data: { measured: false }, detail: expect.stringContaining(reason),
+    });
+  });
+
+  it("reports the parser's limit on the number of mappings in one YAML merge sequence", async () => {
+    const body = `openapi: 3.1.0\npaths: {}\nx-settings: {<<: [${Array(101).fill("{}").join(",")}]}`;
+    mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce(makeSuccess({ headers: { "content-type": "text/yaml" }, body }));
+    expect((await checkOpenApi("https://example.com", undefined, [], false)).check).toMatchObject({
+      status: "error", data: { measured: false }, detail: expect.stringContaining("100 mappings in a merge sequence"),
+    });
+  });
+
   it("still reads a spec at a later path after refusing another body as too large", async () => {
     const large = `{"openapi": "3.0.0", "paths": {}, "x": [${Array(250_000).fill("{}").join(",")}]}`;
     mockHttpGet.mockImplementation(async (url: string) => makeSuccess({ url, headers: { "content-type": "application/json" },

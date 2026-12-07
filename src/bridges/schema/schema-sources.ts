@@ -19,6 +19,8 @@ function supportsJsonSchema(spec: ParsedOpenApiSpec | undefined): boolean {
   return /^3\.(?:[1-9]\d*)\./.test(spec?.openapi ?? "");
 }
 
+const SCHEMA_ANNOTATIONS = new Set(["$ref", "description", "title", "$comment", "default", "example", "examples", "deprecated", "readOnly", "writeOnly"]);
+
 /** Follow JSON Pointers in this document. Named anchors and other resources require a different resolver. */
 function localValue(spec: ParsedOpenApiSpec | undefined, raw: unknown, budget: SchemaWorkBudget | undefined, kind: "object" | "schema" | "path" = "object"): unknown {
   budget?.charge();
@@ -33,11 +35,11 @@ function localValue(spec: ParsedOpenApiSpec | undefined, raw: unknown, budget: S
     visited.add(ref);
     // Sibling operations, parameters or servers could collide with the
     // referenced item. Do not silently drop or override either definition.
-    if (kind === "path" && Object.keys(value).some(key => !["$ref", "summary", "description"].includes(key))) return;
+    if (kind === "path" && Object.keys(value).some(key => !key.startsWith("x-") && !["$ref", "summary", "description"].includes(key))) return;
     if (modern) {
       // Schema $ref siblings apply alongside the target. Unsupported structural
       // siblings cannot safely be dropped or combined by shallow object spread.
-      if (kind === "schema" && Object.keys(value).some(key => !["$ref", "description", "title", "$comment"].includes(key))) return;
+      if (kind === "schema" && Object.keys(value).some(key => !key.startsWith("x-") && !SCHEMA_ANNOTATIONS.has(key))) return;
       if (typeof value.description === "string") description ??= value.description;
     }
     let pointer: string;
@@ -126,13 +128,12 @@ function mediaSchemas(spec: ParsedOpenApiSpec | undefined, content: OasRequestBo
 }
 
 /** An undefined entry means a declared source could not be inspected. */
-export function requestSchemas(spec: ParsedOpenApiSpec | undefined, path: string, op: OasOperation, budget?: SchemaWorkBudget): (OasSchema | undefined)[] {
+function requestSchemas(spec: ParsedOpenApiSpec | undefined, op: OasOperation, parameters: OasParameter[], budget?: SchemaWorkBudget): (OasSchema | undefined)[] {
   if (spec?.swagger !== "2.0") {
     if (!op.requestBody) return [];
     const body = resolveRequestBody(spec, op, budget);
     return body ? mediaSchemas(spec, body.content, budget) : [undefined];
   }
-  const parameters = operationParameters(spec, path, op, budget);
   const schemas = parameters.flatMap(p => p.$ref ? [undefined] : p.in === "body" && p.schema ? [resolveSchema(spec, p.schema, budget)] : []);
   const form = parameters.filter(p => p.in === "formData");
   if (form.length) {
@@ -143,6 +144,14 @@ export function requestSchemas(spec: ParsedOpenApiSpec | undefined, path: string
     });
   }
   return schemas;
+}
+
+/** Resolve each operation in its path's scope once for the checks that grade request inputs. */
+export function inspectRequests(spec: ParsedOpenApiSpec | undefined, ops: [string, string, OasOperation][], budget?: SchemaWorkBudget) {
+  return ops.map(([path, , op]) => {
+    const parameters = operationParameters(spec, path, op, budget);
+    return { path, op, parameters, schemas: requestSchemas(spec, op, parameters, budget) };
+  });
 }
 
 export function responseSchemas(spec: ParsedOpenApiSpec | undefined, response: OasResponse | undefined, budget?: SchemaWorkBudget): (OasSchema | undefined)[] {

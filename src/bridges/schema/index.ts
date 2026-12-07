@@ -1,7 +1,7 @@
 import { scoreChecks } from "../../core/scoring.js";
 import type { BridgeResult, Check, ScanContext } from "../../core/types.js";
 import { collectOperations, unreadPathItemCount } from "./oas-types.js";
-import { SchemaWorkBudget, SchemaWorkLimit } from "./schema-sources.js";
+import { inspectRequests, SchemaWorkBudget, SchemaWorkLimit } from "./schema-sources.js";
 import { checkOperationIds } from "./operation-ids.js";
 import { checkSchemaTypes } from "./schema-types.js";
 import { checkErrorSchemas } from "./error-schemas.js";
@@ -68,12 +68,13 @@ export async function runSchemaBridge(ctx: ScanContext, budget = new SchemaWorkB
     }
 
     const ops = collectOperations(spec, budget);
+    const requests = inspectRequests(spec, ops, budget);
     const checks: Check[] = [
       checkOperationIds(spec, ops, budget),
-      checkSchemaTypes(spec, ops, budget),
+      checkSchemaTypes(spec, requests, budget),
       checkErrorSchemas(spec, ops, budget),
-      checkRequiredFields(spec, ops, budget),
-      checkDescriptions(spec, ops, budget),
+      checkRequiredFields(spec, requests, budget),
+      checkDescriptions(spec, requests, budget),
     ];
 
     const { score, scoreLabel } = scoreChecks(checks);
