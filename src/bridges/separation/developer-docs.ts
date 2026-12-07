@@ -31,7 +31,7 @@ export async function checkDeveloperDocs(
   // Only an observed same-site redirect moves the docs origin; a supplied page URL is just a link base.
   const origin = homepage && typeof homepage !== "string" ? effectiveOrigin(baseUrl, homepage.url) : baseOrigin;
   // After such a redirect the site answers on both origins.
-  const own = [origin, baseOrigin];
+  const own = origin === baseOrigin ? [origin] : [origin, baseOrigin];
   const linksMeasured = typeof homepage === "string" || (homepage !== null && completeRepresentation(homepage));
   const homeDocument = readDocument(html, pageUrl ?? baseUrl, HOME_LINKS_SIZE);
   const homeLinks = homeDocument.links;
@@ -43,7 +43,11 @@ export async function checkDeveloperDocs(
   const linked = (target: string) => linkedDocs.find(url => safeUrl(url) && url.origin === target);
   const first = linked(origin) ?? linked(baseOrigin);
   const docs: DocFetch[] = await Promise.all(DOC_PATHS.map(async path => {
-    const requestedUrl = new URL(path, baseUrl).href;
+    const url = new URL(path, baseUrl);
+    const requestedUrl = url.href;
+    if (linkedDocs.some(link => link.href === requestedUrl)) {
+      return { requestedUrl, response: await boundedDocGet(url, own, timeout), linked: true };
+    }
     return { requestedUrl, response: inspectableDoc(await httpGet(requestedUrl, { timeout, maxBodyBytes: DOCS_BODY_LIMIT })) };
   }));
   // A docs origin can present its genuine documentation at its own observed homepage.
@@ -54,9 +58,9 @@ export async function checkDeveloperDocs(
     ownHome.state = classifyDoc(ownHome, undefined, undefined, true);
     if (ownHome.state === "verified") docs.unshift(ownHome);
   }
-  let selected = first ? docFetchFor(first, docs) : undefined;
+  let selected = first ? docFetchFor(first, docs, own) : undefined;
   if (first && !selected && linksMeasured) {
-    selected = { requestedUrl: first.href, response: await boundedDocGet(first, timeout) };
+    selected = { requestedUrl: first.href, response: await boundedDocGet(first, own, timeout), linked: true };
     docs.push(selected);
   }
   const cache = new Map<string, HttpResponse>();
@@ -113,5 +117,5 @@ export async function checkDeveloperDocs(
       (selected && destinationNote ? " (" + destinationNote + ")" : "") :
     destinationNote && destination ? displayUrl(destination.requestedUrl) + " " + destinationNote :
     status === "error" ? "Developer documentation could not be fully measured" : "No document at the checked documentation paths";
-  return { check: { id: "developer_docs", label: "Developer Documentation", status, detail, data }, pages, routeSources: { homeDocument, homeLinks, docs } };
+  return { check: { id: "developer_docs", label: "Developer Documentation", status, detail, data }, pages, routeSources: { homeDocument, homeLinks, siteOrigins: own, docs } };
 }

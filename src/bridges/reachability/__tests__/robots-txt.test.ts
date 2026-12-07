@@ -75,6 +75,21 @@ describe("checkRobotsTxt", () => {
     expect(check.status).toBe("pass");
     expect(check.detail).toContain("sub.example.com");
   });
+
+  it.each(["User-agent: *", "User-agent: *\nCrawl-delay: 10", "Crawl-delay: 10", "Host: example.com",
+    "Clean-param: session", "Request-rate: 1/10s"])("reports a recognized file without access rules for %s", async body => {
+    mockHttpGet.mockResolvedValue(makeSuccess(body));
+    expect(await checkRobotsTxt("https://sub.example.com")).toMatchObject({ check: { status: "partial" }, parsed: { ruleCount: 0 } });
+  });
+  it("counts an empty Disallow as an access rule", async () => {
+    mockHttpGet.mockResolvedValue(makeSuccess("User-agent: *\nDisallow:"));
+    expect(await checkRobotsTxt("https://sub.example.com")).toMatchObject({ check: { status: "pass" }, parsed: { ruleCount: 1 } });
+  });
+  it("preserves the sitemap inventory when a group has no access rules", async () => {
+    mockHttpGet.mockResolvedValue(makeSuccess("User-agent: *\nSitemap: /pages.xml"));
+    const { check } = await checkRobotsTxt("https://sub.example.com");
+    expect(check).toMatchObject({ status: "partial", data: { ruleCount: 0, sitemaps: ["https://sub.example.com/pages.xml"], sitemapsTotal: 1 } });
+  });
 });
 
 describe("checkRobotsTxt under request-budget exhaustion", () => {

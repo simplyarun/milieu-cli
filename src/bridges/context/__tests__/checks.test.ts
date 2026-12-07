@@ -607,59 +607,74 @@ describe("checkAuthLegibility", () => {
 });
 
 describe("extractTosUrl", () => {
+  const site = "https://example.com";
+  it("skips third-party Terms URLs and accepts a provider subdomain", () => {
+    const other = "https://example.com.other.test/terms";
+    const firstParty = "https://legal.example.com/terms";
+    expect(extractTosUrl(other, site)).toBeNull();
+    expect(extractTosUrl(other + " " + firstParty, site)).toBe(firstParty);
+    expect(extractTosUrl(site + "/terms", "https://www.example.com")).toBe(site + "/terms");
+  });
   it("strips a mixed trailing punctuation run and keeps inner dots", () => {
-    expect(extractTosUrl("See https://example.com/tos.v2;:!?}.")).toBe("https://example.com/tos.v2");
-    expect(extractTosUrl("https://example.com/terms...html")).toBe("https://example.com/terms...html");
+    expect(extractTosUrl("See https://example.com/tos.v2;:!?}.", site)).toBe("https://example.com/tos.v2");
+    expect(extractTosUrl("https://example.com/terms...html", site)).toBe("https://example.com/terms...html");
   });
   it("accepts path segments and ignores unrelated words or query parameters", () => {
-    expect(extractTosUrl("https://example.com/termstore https://example.com/?next=/terms")).toBeNull();
-    expect(extractTosUrl("https://example.com/tos?lang=en")).toBe("https://example.com/tos?lang=en");
+    expect(extractTosUrl("https://example.com/termstore https://example.com/?next=/terms", site)).toBeNull();
+    expect(extractTosUrl("https://example.com/tos?lang=en", site)).toBe("https://example.com/tos?lang=en");
   });
   it("extracts clean URL with /terms as path segment", () => {
-    expect(extractTosUrl("See https://example.com/terms for details")).toBe("https://example.com/terms");
+    expect(extractTosUrl("See https://example.com/terms for details", site)).toBe("https://example.com/terms");
   });
   it("strips trailing parenthesis from markdown-style link", () => {
-    expect(extractTosUrl("(https://example.com/terms)")).toBe("https://example.com/terms");
+    expect(extractTosUrl("(https://example.com/terms)", site)).toBe("https://example.com/terms");
   });
   it("strips trailing period", () => {
-    expect(extractTosUrl("Visit https://example.com/tos.")).toBe("https://example.com/tos");
+    expect(extractTosUrl("Visit https://example.com/tos.", site)).toBe("https://example.com/tos");
   });
   it("rejects a generic legal path", () => {
-    expect(extractTosUrl('{"url":"https://example.com/legal"}')).toBeNull();
+    expect(extractTosUrl('{"url":"https://example.com/legal"}', site)).toBeNull();
   });
   it("returns null for text with no ToS URL", () => {
-    expect(extractTosUrl("No URLs here at all")).toBeNull();
+    expect(extractTosUrl("No URLs here at all", site)).toBeNull();
   });
   it("returns null for invalid URL-like string", () => {
-    expect(extractTosUrl("https://not a valid url/terms")).toBeNull();
+    expect(extractTosUrl("https://not a valid url/terms", site)).toBeNull();
   });
   it("rejects denial-of-service as a false positive", () => {
-    expect(extractTosUrl("https://example.com/blog/denial-of-service-issues-html.md")).toBeNull();
+    expect(extractTosUrl("https://example.com/blog/denial-of-service-issues-html.md", site)).toBeNull();
   });
   it("rejects internal-tools as a false positive", () => {
-    expect(extractTosUrl("https://example.com/analytics-overview")).toBeNull();
+    expect(extractTosUrl("https://example.com/analytics-overview", site)).toBeNull();
   });
   it("falls through garbled first match to valid second match", () => {
     const text = "[https://:::bad/terms] and https://example.com/tos";
-    expect(extractTosUrl(text)).toBe("https://example.com/tos");
+    expect(extractTosUrl(text, site)).toBe("https://example.com/tos");
   });
   it("rejects a localized legal landing page", () => {
-    expect(extractTosUrl("https://example.com/legal/en-us")).toBeNull();
+    expect(extractTosUrl("https://example.com/legal/en-us", site)).toBeNull();
   });
   it("matches /terms-of-service as a path segment", () => {
-    expect(extractTosUrl("https://example.com/terms-of-service")).toBe("https://example.com/terms-of-service");
+    expect(extractTosUrl("https://example.com/terms-of-service", site)).toBe("https://example.com/terms-of-service");
   });
   it("prefers /terms over /legal when both present", () => {
     const text = "See https://example.com/legal/restricted and https://example.com/terms for details";
-    expect(extractTosUrl(text)).toBe("https://example.com/terms");
+    expect(extractTosUrl(text, site)).toBe("https://example.com/terms");
   });
   it("rejects a legal privacy policy as a terms link", () => {
     const text = "See https://example.com/legal/privacy for details";
-    expect(extractTosUrl(text)).toBeNull();
+    expect(extractTosUrl(text, site)).toBeNull();
   });
 });
 
 describe("extractTosUrlFromHtml", () => {
+  it("accepts the site's Terms label with wrapped words and skips third-party paths and labels", () => {
+    const site = "https://example.com";
+    const notice = '<a href="https://other.test/terms">Terms</a><a href="https://other.test/legal">Terms of Service</a>';
+    expect(extractTosUrlFromHtml(notice, site)).toBeNull();
+    expect(extractTosUrlFromHtml(notice + '<a href="https://legal.example.com/policy">Terms&nbsp;of\n Service</a>', site))
+      .toBe("https://legal.example.com/policy");
+  });
   it("accepts the Terms and Conditions anchor label", () => {
     expect(extractTosUrlFromHtml('<a href="/legal">Terms &amp; Conditions</a>', "https://example.com")).toBe("https://example.com/legal");
   });
@@ -738,6 +753,16 @@ describe("extractTosUrlFromHtml", () => {
 
 describe("checkTosUrl", () => {
   const base = "https://example.com";
+  it.each([
+    ["3.1.0", [], "https://docs.other.test/specs/terms"],
+    ["3.0.3", [{ url: "https://api.other.test/v1/" }], "https://api.other.test/v1/terms"],
+    ["3.0.3", [{ url: "../api/" }], "https://docs.other.test/api/terms"],
+    ["3.0.3", [], "https://docs.other.test/terms"],
+  ] as const)("resolves provider-declared Terms against the base for OpenAPI %s", (openapi, servers, expected) => {
+    const spec = { openapi, servers, info: { termsOfService: "terms" } };
+    expect(checkTosUrl(spec, null, null, base, { documentUrl: "https://docs.other.test/specs/openapi.json" }))
+      .toMatchObject({ status: "pass", data: { source: "spec", url: expected } });
+  });
   it("returns pass when spec has termsOfService", () => {
     expect(checkTosUrl({ info: { termsOfService: "https://example.com/tos" } }, null, null, base).status).toBe("pass");
   });
@@ -760,8 +785,8 @@ describe("checkTosUrl", () => {
   });
   it("takes the page's link as Standards read it, and does not parse the page again", () => {
     const page = '<a href="/terms-of-service">Terms</a>';
-    expect(checkTosUrl(undefined, null, page, base, "https://example.com/legal/terms").data).toEqual({ source: "page", url: "https://example.com/legal/terms" });
-    expect(checkTosUrl(undefined, null, page, base, null).status).toBe("fail");
+    expect(checkTosUrl(undefined, null, page, base, { pageTermsUrl: "https://example.com/legal/terms" }).data).toEqual({ source: "page", url: "https://example.com/legal/terms" });
+    expect(checkTosUrl(undefined, null, page, base, { pageTermsUrl: null }).status).toBe("fail");
   });
 });
 
@@ -847,6 +872,12 @@ describe("checkContactInfo", () => {
 });
 
 describe("checkVersioningSignal", () => {
+  it.each(["/apis/apps/v1beta1/deployments", "/v1beta/models", "/v2alpha1/x", "/v1rc2", "/V1BETA/x"])("recognizes prerelease version segment %s", path => {
+    expect(checkVersioningSignal({ paths: { [path]: {} } }, {})).toMatchObject({ status: "pass", data: { signal: "path", value: path } });
+  });
+  it.each(["/v1betax/y", "/version/x", "/v1-beta/x"])("rejects a partial version match in %s", path => {
+    expect(checkVersioningSignal({ paths: { [path]: {} } }, {}).status).toBe("fail");
+  });
   it("detects complete version segments on server URLs and rejects blank headers", () => {
     expect(checkVersioningSignal({ servers: [{ url: "https://api.example.com/api/v2.1" }] }, {}).status).toBe("pass");
     expect(checkVersioningSignal(undefined, { "api-version": " " }).status).toBe("fail");
@@ -1008,6 +1039,43 @@ describe("protected operation OAuth metadata inventory", () => {
       registrationEndpoint: origin + "/register", deviceAuthorizationEndpoint: origin + "/device" });
     expect(mockHttpGet.mock.calls.map(([url]) => url)).toEqual([origin + "/api", metadata, serverUrl]);
     for (const [,opts] of mockHttpGet.mock.calls.slice(1)) expect(opts).toMatchObject({ retry: false, maxRedirects: 0 });
+  });
+  it("keeps discovery within the protected resource's origin when an issuer path starts with an empty segment", async () => {
+    const issuerPath = "//tenant";
+    setup(header, { ...valid, authorization_servers: [origin + issuerPath] });
+    const original = mockHttpGet.getMockImplementation()!;
+    mockHttpGet.mockImplementation((url, opts) => url === metadata || url === origin + "/api"
+      ? original(url, opts) : Promise.resolve(makeFailure(404)));
+    expect((await checkAuthLegibility(withApiOperation())).data?.oauth).toEqual({
+      verification: "unavailable", resourceMetadata: metadata, issuer: origin + issuerPath,
+    });
+    expect(mockHttpGet.mock.calls.map(([url]) => url)).toEqual([origin + "/api", metadata,
+      origin + "/.well-known/oauth-authorization-server" + issuerPath, origin + "/.well-known/openid-configuration" + issuerPath]);
+  });
+  it("verifies long URLs without recording locations that exceed the display limit", async () => {
+    const long = origin + "/" + "a".repeat(2048);
+    const metadataUrl = long + "/prm";
+    const issuerUrl = long + "/issuer";
+    mockHttpGet.mockImplementation(async url => {
+      if (url === origin + "/api") return makeErrorResponse(401, { "www-authenticate": 'Bearer resource_metadata="' + metadataUrl + '"' });
+      const body = url === metadataUrl ? { ...valid, authorization_servers: [issuerUrl] } :
+        { issuer: issuerUrl, registration_endpoint: long + "/register", device_authorization_endpoint: long + "/device" };
+      return makeSuccess(JSON.stringify(body), { "content-type": "application/json" }, 200, url);
+    });
+    expect((await checkAuthLegibility(withApiOperation())).data?.oauth).toEqual({
+      verification: "verified", resourceMetadataOmitted: true, issuerOmitted: true,
+      registrationEndpointOmitted: true, deviceAuthorizationEndpointOmitted: true,
+    });
+  });
+  it("passes the configured timeout to the GET probe, OAuth metadata and agents.json", async () => {
+    setup(header);
+    const ctx = withApiOperation();
+    ctx.options.timeout = 21_000;
+    await checkAuthLegibility(ctx);
+    mockHttpGet.mockResolvedValue(makeFailure(404));
+    await checkAgentsJson(origin, ctx.options.timeout);
+    expect(mockHttpGet.mock.calls).toHaveLength(4);
+    for (const [, opts] of mockHttpGet.mock.calls) expect(opts?.timeout).toBe(21_000);
   });
   it.each([issuer + "/.well-known/openid-configuration", origin + "/.well-known/openid-configuration/tenant"])(
     "accepts issuer-bound OpenID metadata at %s after explicit misses", async oidc => {

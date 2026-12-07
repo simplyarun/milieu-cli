@@ -9,6 +9,16 @@ const mockHttpGet = vi.mocked(httpGet);
 describe("Protected and registry-listed OpenAPI contracts", () => {
   beforeEach(() => { mockHttpGet.mockReset(); });
 
+  it("looks up the provider without its leading www or trailing root dot", async () => {
+    mockHttpGet.mockImplementation(async raw => {
+      const url = new URL(raw);
+      return url.origin === "https://api.apis.guru" && url.pathname === "/v2/example.com.json"
+        ? makeSuccess({ body: JSON.stringify({ apis: { example: { swaggerUrl: "https://example.com/api.json" } } }) })
+        : make404();
+    });
+    expect((await checkOpenApi("https://www.example.com.")).check.data).toMatchObject({ registryState: "listed" });
+  });
+
   // --- 401/403 Detection Tests ---
 
   it("does not infer a spec from site-wide authentication, even with a challenge", async () => {

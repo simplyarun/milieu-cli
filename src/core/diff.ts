@@ -1,4 +1,5 @@
 import { isRecord } from "../utils/record.js";
+import { sameSiteOrigin } from "../utils/url.js";
 import { parseScanReport, reportOrigin } from "./validate-report.js";
 import type { BridgeId, BridgeName, BridgeResult, Check, CheckStatus, ScanResult } from "./types.js";
 
@@ -70,7 +71,10 @@ function responseTarget(raw: unknown, hasQuery: unknown, scannedOrigin: string):
 }
 
 function strings(value: unknown): string[] | undefined {
-  if (!Array.isArray(value) || !value.every((v): v is string => typeof v === "string")) return undefined;
+  if (!Array.isArray(value)) return undefined;
+  // Older scans predate the 100-link sample. Bound sorting and URL conversion separately from rendering.
+  if (value.length > 65_536) throw new Error("Evidence list exceeds the comparison limit of 65,536 entries.");
+  if (!value.every((v): v is string => typeof v === "string")) return undefined;
   return [...new Set(value)].sort();
 }
 
@@ -138,10 +142,11 @@ function rateLimitObservation(check: Check, scannedOrigin: string) {
   const httpStatus = typeof data?.httpStatus === "number" ? data.httpStatus : undefined;
   const source = data?.probeSource;
   const declared = source === "operation" && data?.method === "GET";
+  const probeUrl = httpUrl(data?.probeUrl);
   const attributableStatus = httpStatus !== undefined && ((httpStatus >= 200 && httpStatus < 300) ||
     httpStatus === 401 || httpStatus === 403 || httpStatus === 429);
   const comparable = declared && data?.measurement === "measured" && check.status !== "error" &&
-    requested?.startsWith("/") && requested === final && attributableStatus;
+    requested !== undefined && requested === final && probeUrl !== null && sameSiteOrigin(probeUrl, new URL(scannedOrigin)) && attributableStatus;
   const parts: string[] = [check.status];
   if (source === "fallback") parts.push("fallback probe");
   else if (declared) parts.push("declared operation");
@@ -366,6 +371,15 @@ interface ReportSource {
   schema?: string;
 }
 
+/** From 0.4.0-rc.10, unread Terms, contact and contract sources turn missing evidence into an error. */
+function distinguishesUnreadContext(version: string): boolean {
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.(0|[1-9]\d*))?$/.exec(version);
+  if (!match) return false;
+  const [, major, minor, patch, rc] = match;
+  if (Number(major) > 0 || Number(minor) > 4) return true;
+  return minor === "4" && (Number(patch) > 0 || rc === undefined || Number(rc) >= 10);
+}
+
 /** Several older probes used the same fail result for a missing signal and a transport failure. */
 function measuredFailure(bridge: BridgeId, check: Check, source: ReportSource): boolean {
   const { report } = source;
@@ -384,6 +398,12 @@ function measuredFailure(bridge: BridgeId, check: Check, source: ReportSource): 
     return getCheck(report, 1, "http_status")?.status === "pass";
   }
   if (check.id === "context_auth_clarity") return source.schema !== undefined;
+  if (bridge === 5 && specContextChecks.has(check.id)) {
+    if (!distinguishesUnreadContext(report.version)) return false;
+    if (check.id !== "context_versioning_signal") return true;
+    const probe = getCheck(report, 5, "context_rate_limit_headers");
+    return probe !== undefined && probe.status !== "error";
+  }
   const code = check.data?.statusCode;
   if (check.id === "http_status") {
     return typeof code === "number" ? code >= 400 && code <= 599 : /^HTTP [45]\d\d$/.test(check.detail ?? "");
@@ -412,8 +432,17 @@ function statusChanges(bridge: BridgeResult, a: Check | undefined, b: Check | un
   if (id === "standards_a2a_agent_card" || id === "context_agents_json") {
     const left = targetKey(a.data?.url, base.origin);
     const right = targetKey(b.data?.url, head.origin);
-    if (!left || left !== right) return [change];
-    change.target = left;
+    if (!left || !right) return [change];
+    if (left === right) change.target = left;
+    else {
+      // A measured A2A miss checked both known paths and recorded the canonical one.
+      const [missing, present, missingPath, presentPath] = a.status === "fail" ? [a, b, left, right] as const : [b, a, right, left] as const;
+      if (id !== "standards_a2a_agent_card" || missing.status !== "fail" || missing.data?.measured !== true ||
+          present.status !== "pass" || missingPath !== "/.well-known/agent-card.json" || presentPath !== "/.well-known/agent.json") {
+        return [change];
+      }
+      change.target = presentPath;
+    }
   }
   if (a.data?.probeUrl !== undefined || b.data?.probeUrl !== undefined) {
     const left = targetKey(a.data?.probeUrl, base.origin);
@@ -473,6 +502,13 @@ export function compareReports(base: ScanResult, head: ScanResult, options: Diff
     throw new Error("Reports have different scan origins. Provide an explicit origin mapping for equivalent deployments.");
   }
   const findings: DiffFinding[] = [];
+  let findingBytes = 0;
+  function addFinding(finding: DiffFinding) {
+    // One label or verification string may occur in thousands of emitted rows.
+    findingBytes += Buffer.byteLength(JSON.stringify(finding)) + 1;
+    if (findingBytes > 32 * 1024 * 1024) throw new Error("Findings exceed the 32 MiB comparison limit.");
+    findings.push(finding);
+  }
   const leftSource = { report: base, origin: baseOrigin, schema: schemaSource(base) };
   const rightSource = { report: head, origin: headOrigin, schema: schemaSource(head) };
   for (const [index, left] of base.bridges.entries()) {
@@ -485,7 +521,7 @@ export function compareReports(base: ScanResult, head: ScanResult, options: Diff
       beforeTarget: leftCoverage.target, afterTarget: rightCoverage.target };
     const bridge = { bridgeId: left.id, bridgeName: left.name };
     if (before !== after) {
-      findings.push({ ...bridge, kind: "inconclusive", checkId: null, label: left.name, before, after,
+      addFinding({ ...bridge, kind: "inconclusive", checkId: null, label: left.name, before, after,
         evidence: coverage,
         verification: left.id === 4 ? "Confirm both scans parsed the same OpenAPI document, then compare its schema checks."
           : "Rerun both scans with reachable deployments and sufficient request budgets." });
@@ -499,7 +535,7 @@ export function compareReports(base: ScanResult, head: ScanResult, options: Diff
       const headCheck = b.get(id);
       if (left.id === 4 && !leftSource.schema) {
         if (baseCheck?.status !== headCheck?.status) {
-          findings.push({ ...bridge, checkId: null, label: left.name, kind: "inconclusive",
+          addFinding({ ...bridge, checkId: null, label: left.name, kind: "inconclusive",
             evidence: coverage,
             before: `${before} (${id} reported ${baseCheck?.status ?? "unknown"})`,
             after: `${after} (${id} reported ${headCheck?.status ?? "unknown"})`,
@@ -509,7 +545,7 @@ export function compareReports(base: ScanResult, head: ScanResult, options: Diff
         continue;
       }
       const changes = compareCheck(left, baseCheck, headCheck, leftSource, rightSource);
-      for (const change of changes) findings.push({ ...bridge, checkId: id, label: (headCheck ?? baseCheck)!.label,
+      for (const change of changes) addFinding({ ...bridge, checkId: id, label: (headCheck ?? baseCheck)!.label,
         evidence: { kind: "status", before: baseCheck?.status ?? null, after: headCheck?.status ?? null }, ...change });
     }
   }

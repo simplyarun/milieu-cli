@@ -40,26 +40,27 @@ export function addTypeName(names: Set<string>, raw: string): boolean {
   return raw === name;
 }
 
-export function schemaOrgUrl(url: URL | null): boolean {
-  return (url?.protocol === "https:" || url?.protocol === "http:") && url.hostname === "schema.org";
+export function schemaOrgUrl(url: URL | null, includeWww = false): boolean {
+  return (url?.protocol === "https:" || url?.protocol === "http:") &&
+    (url.hostname === "schema.org" || (includeWww && url.hostname === "www.schema.org"));
 }
 
 const NO_CONTEXT: ActiveContext = { vocabulary: null, schemaOrg: false };
 
 /** Keep the relevant vocabulary as a short diagnostic. Graph children inherit this projection. */
-function projectContext(raw: unknown): ActiveContext {
-  let first: ActiveContext = NO_CONTEXT;
+function projectContext(raw: unknown, inherited: ActiveContext): ActiveContext {
+  let local: ActiveContext | undefined;
   for (const entry of Array.isArray(raw) ? raw : [raw]) {
     const value = isRecord(entry) ? entry["@vocab"] : entry;
+    if (value === null) { local = NO_CONTEXT; continue; }
     if (typeof value !== "string") continue;
-    const schemaOrg = schemaOrgUrl(parseReference(value));
-    if (!schemaOrg && first !== NO_CONTEXT) continue;
+    const schemaOrg = schemaOrgUrl(parseReference(value), true);
+    if (local?.schemaOrg || (!schemaOrg && local && local !== NO_CONTEXT)) continue;
     const name = diagnosticName(value);
     const vocabulary = typeof entry === "string" ? name : { "@vocab": name };
-    if (schemaOrg) return { vocabulary, schemaOrg };
-    first = { vocabulary, schemaOrg };
+    local = { vocabulary, schemaOrg };
   }
-  return first;
+  return local ?? inherited;
 }
 
 /**
@@ -99,16 +100,21 @@ export function extractJsonLdBlocks(scripts: Iterable<string>): JsonLdEvidence {
         continue;
       }
       if (!isRecord(value)) continue;
-      const active = Object.hasOwn(value, "@context") ? projectContext(value["@context"]) : context;
+      const active = Object.hasOwn(value, "@context") ? projectContext(value["@context"], context) : context;
       if (value["@graph"] !== undefined) nodes.push({ value: value["@graph"], context: active });
       const type = value["@type"];
       const types = Array.isArray(type) ? type : [type];
       if (!types.length || !types.every((t): t is string => typeof t === "string" && !!t.trim())) continue;
       blockCount++;
-      if (active.schemaOrg) {
-        for (const name of types) {
-          if (!addTypeName(schemaOrgTypes, name)) schemaOrgTypesTruncated = true;
-        }
+      for (const rawType of types) {
+        let name = rawType;
+        if (/^https?:/i.test(rawType)) {
+          const url = parseReference(rawType);
+          if (!url || !schemaOrgUrl(url, true) || url.href !== url.origin + url.pathname) continue;
+          name = url.pathname.slice(url.pathname.lastIndexOf("/") + 1);
+          if (!name) continue;
+        } else if (!active.schemaOrg) continue;
+        if (!addTypeName(schemaOrgTypes, name)) schemaOrgTypesTruncated = true;
       }
       if (blocks.length < MAX_BLOCKS) {
         const sample = types.slice(0, MAX_TYPES_PER_BLOCK).map(diagnosticName);

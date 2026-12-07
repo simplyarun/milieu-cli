@@ -146,6 +146,7 @@ export function normalizeUrl(input: string): NormalizeUrlResult {
 
   try {
     const url = parseHttpUrl(raw);
+    if (url.hostname.length > 1 && url.hostname.endsWith(".")) url.hostname = url.hostname.slice(0, -1);
     return {
       ok: true,
       href: url.href,

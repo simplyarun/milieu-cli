@@ -77,6 +77,12 @@ describe("offline scan report comparison", () => {
     const base = rate("pass");
     expect(diffAuth(base, rate("fail"))).toMatchObject([{ kind: "regression", target: "GET /v1/items" }]);
     expect(diffAuth(rate("fail"), base)).toMatchObject([{ kind: "improvement" }]);
+    const counterpart = "https://www.api.example.com/v1/items";
+    const redirectedProbe = { probeUrl: counterpart, responseUrl: counterpart };
+    expect(diffAuth(rate("pass", redirectedProbe), rate("fail", redirectedProbe)))
+      .toMatchObject([{ kind: "regression", target: "GET " + counterpart }]);
+    const unrelated = { probeUrl: preview + "/v1/items", responseUrl: preview + "/v1/items" };
+    expect(diffAuth(rate("pass", unrelated), rate("fail", unrelated))).toMatchObject([{ kind: "inconclusive" }]);
     for (const head of [rate("fail", { httpStatus: 429 }), rate("fail", { probeSource: "fallback" }),
       rate("fail", { responseHasQuery: true }), rate("pass", { responseUrl: site + "/login" }),
       rate("error", { httpStatus: null, measurement: "unmeasured" }), rate("fail", { responseUrl: undefined }),
@@ -94,6 +100,44 @@ describe("offline scan report comparison", () => {
       expect(diffAuth(auth(["www-authenticate"], probe), auth([], probe))).toMatchObject([{ kind: "inconclusive" }]);
     }
     expect(diffAuth(auth(["www-authenticate"]), auth([], { httpStatus: 403 }))).toMatchObject([{ kind: "inconclusive" }]);
+  });
+
+  it.each(["context_tos_url", "context_contact_info", "context_versioning_signal"])(
+    "classifies measured gains and losses for %s from 0.4.0-rc.10 onward", id => {
+      const spec = check("openapi_spec", "pass", { documentUrl: site + "/spec.json" });
+      const rate = check("context_rate_limit_headers", "fail");
+      const present = report([2, spec], [5, check(id, "pass")], [5, rate]);
+      const absent = report([2, spec], [5, check(id, "fail")], [5, rate]);
+      for (const version of ["0.4.0-rc.10", "0.4.0", "0.4.1", "0.5.0-rc.1", "1.0.0"]) {
+        present.version = absent.version = version;
+        expect(compareReports(present, absent).findings).toMatchObject([{ checkId: id, kind: "regression" }]);
+        expect(compareReports(absent, present).findings).toMatchObject([{ checkId: id, kind: "improvement" }]);
+      }
+      for (const version of ["0.3.2", "0.4.0-rc.9", "1.2.3-extra", "unknown", "1.0.0-rc.01"]) {
+        present.version = absent.version = version;
+        expect(compareReports(present, absent).findings).toMatchObject([{ checkId: id, kind: "inconclusive" }]);
+      }
+    });
+
+  it("keeps a versioning miss inconclusive when the shared probe was missing or unread", () => {
+    const spec = check("openapi_spec", "pass", { documentUrl: site + "/spec.json" });
+    const present = report([2, spec], [5, check("context_versioning_signal", "pass")]);
+    const absent = report([2, spec], [5, check("context_versioning_signal", "fail")]);
+    present.version = absent.version = "0.4.0";
+    expect(compareReports(present, absent).findings).toMatchObject([{ kind: "inconclusive" }]);
+    for (const result of [present, absent]) result.bridges[4].checks.push(check("context_rate_limit_headers", "error"));
+    expect(compareReports(present, absent).findings).toMatchObject([{ kind: "inconclusive" }]);
+  });
+
+  it("attributes a measured card loss or gain to the legacy A2A path", () => {
+    const id = "standards_a2a_agent_card";
+    const legacy = "/.well-known/agent.json";
+    const present = report([2, check(id, "pass", { url: site + legacy, statusCode: 200 })]);
+    const absent = report([2, check(id, "fail", { url: site + "/.well-known/agent-card.json", measured: true, statusCode: 404 })]);
+    expect(compareReports(present, absent).findings).toMatchObject([{ kind: "regression", target: legacy }]);
+    expect(compareReports(absent, present).findings).toMatchObject([{ kind: "improvement", target: legacy }]);
+    delete absent.bridges[1].checks[0].data!.measured;
+    expect(compareReports(present, absent).findings).toMatchObject([{ kind: "inconclusive" }]);
   });
 
   it("ignores scores, timestamps, result order, prose and non-semantic data", () => {

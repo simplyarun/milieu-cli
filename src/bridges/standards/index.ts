@@ -38,17 +38,17 @@ const CHECK_WEIGHTS: Record<string, number> = {
 };
 
 /** What the homepage checks read from the page's tree. An element keeps the whole tree in memory, so none leaves here. */
-function readHomepage(pageBody: string, pageUrl: string) {
+function readHomepage(pageBody: string, pageUrl: string, siteUrl: string) {
   const elements = [...htmlElements(pageBody)];
-  return { scripts: jsonLdScripts(elements), itemtypes: itemtypes(elements), termsUrl: extractTosUrlFromHtml(elements, pageUrl) };
+  return { scripts: jsonLdScripts(elements), itemtypes: itemtypes(elements), termsUrl: extractTosUrlFromHtml(elements, pageUrl, siteUrl) };
 }
 
 /**
  * The checks on the homepage's markup, and its Terms link. The page's tree can take half the bridge's heap and so
  * can one JSON-LD block once it is parsed: the tree is let go before a block is parsed, and the blocks' text here.
  */
-function checkHomepage(pageBody: string, pageUrl: string) {
-  const { scripts, itemtypes, termsUrl } = readHomepage(pageBody, pageUrl);
+function checkHomepage(pageBody: string, pageUrl: string, siteUrl: string) {
+  const { scripts, itemtypes, termsUrl } = readHomepage(pageBody, pageUrl, siteUrl);
   const jsonLdCheck = checkJsonLd(extractJsonLdBlocks(scripts));
   return { jsonLdCheck, schemaOrgCheck: checkSchemaOrg(itemtypes, jsonLdCheck), termsUrl };
 }
@@ -71,11 +71,11 @@ export async function runStandardsBridge(ctx: ScanContext): Promise<BridgeResult
     checkSecurityTxt(baseUrl, timeout).then(({ check, body }) => ({ check, contact: body ? securityTxtContact(body) : null })),
     checkA2aAgentCard(baseUrl, timeout),
     sitemap.then(result => checkOpenApi(baseUrl, timeout, result.apiRelevantUrls, false, ctx.shared.pageResponse)),
-    checkGraphql(baseUrl, timeout), mcp,
+    checkGraphql(baseUrl, timeout, ctx.shared.pageUrl), mcp,
   ]);
 
   // The homepage is read while the answers are on their way, when the bridge holds the least.
-  const { jsonLdCheck, schemaOrgCheck, termsUrl } = checkHomepage(pageBody, ctx.shared.pageUrl ?? baseUrl);
+  const { jsonLdCheck, schemaOrgCheck, termsUrl } = checkHomepage(pageBody, ctx.shared.pageUrl ?? baseUrl, baseUrl);
 
   const [sitemapResult, markdownResult, llmsTxtResult, llmsFullTxtCheck, securityTxtResult, a2aAgentCardCheck,
     localOpenApi, graphqlResult, mcpResult] = await probes;

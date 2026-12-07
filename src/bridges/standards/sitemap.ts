@@ -46,12 +46,12 @@ const MAX_REPORTED_URL_LENGTH = 2048;
 
 /** Patterns that identify API-relevant URLs in sitemaps */
 const API_URL_PATTERNS = [
-  /\/openapi\.(?:json|yaml)$/i,
-  /\/swagger\.(?:json|yaml)$/i,
+  /\/openapi\.(?:json|ya?ml)$/i,
+  /\/swagger\.(?:json|ya?ml)$/i,
   /\/api-docs(?:\/|$)/i,
   /\/graphql(?:\/|$)/i,
   /\/api\/v\d/i,
-  /\/asyncapi\.(?:json|yaml)$/i,
+  /\/asyncapi\.(?:json|ya?ml)$/i,
 ];
 
 // ---------------------------------------------------------------------------
@@ -189,7 +189,10 @@ export async function checkSitemap(
 
   const urls = new Set<string>();
   const sitemapPaths: string[] = [];
-  const children = new Set<string>();
+  const preferred = new Set<string>();
+  const other = new Set<string>();
+  let childSitemapsTotal = 0;
+  let hasSameSiteChild = false;
   // A standard probe that redirects to its www twin can land on a robots.txt directive fetched in parallel.
   const read = new Set<string>();
   let truncatedUrls = false;
@@ -206,14 +209,22 @@ export async function checkSitemap(
       const url = parseReference(raw);
       if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password) continue;
       if (!sameSiteOrigin(url, base)) { ignoredOrigins++; continue; }
-      if (index) children.add(url.href);
-      else {
+      if (index) {
+        hasSameSiteChild = true;
+        if (read.has(url.href)) continue;
+        const children = /api|docs|reference|developer/i.test(url.pathname) ? preferred : other;
+        if (children.has(url.href)) continue;
+        // Repeated entries outside the sample can count again. Keeping every distinct URL would be unbounded.
+        childSitemapsTotal++;
+        if (children.size < MAX_CHILD_SITEMAPS) children.add(url.href);
+      } else {
         if (++count > MAX_URLS_PER_SITEMAP) { truncatedUrls = true; break; }
         urls.add(url.href);
       }
     }
   }
 
+  const topLevel = new Map<string, { body: string; prefix?: string; index: boolean }>();
   for (const [i, response] of responses.entries()) {
     if (!response.ok) {
       oversized ||= response.kind === "body_too_large";
@@ -221,14 +232,16 @@ export async function checkSitemap(
       continue;
     }
     const sitemap = sitemapRoot(response.body);
-    if (!sitemap || read.has(response.url)) continue;
+    if (!sitemap) continue;
     read.add(response.url);
+    read.add(probeUrlArray[i]);
+    if (topLevel.has(response.url)) continue;
     sitemapPaths.push(new URL(probeUrlArray[i]).pathname);
     hasIndex ||= sitemap.root === "sitemapindex";
-    readUrls(response.body, sitemap.prefix, sitemap.root === "sitemapindex");
+    topLevel.set(response.url, { body: response.body, prefix: sitemap.prefix, index: sitemap.root === "sitemapindex" });
   }
-  const preferred = [...children].filter(url => /api|docs|reference|developer/i.test(new URL(url).pathname));
-  const selected = [...new Set([...preferred, ...children])].slice(0, MAX_CHILD_SITEMAPS);
+  for (const { body, prefix, index } of topLevel.values()) readUrls(body, prefix, index);
+  const selected = [...preferred, ...other].slice(0, MAX_CHILD_SITEMAPS);
   const childResponses = await Promise.all(selected.map(url => fetchSitemapBody(url, timeout)));
   for (const child of childResponses) {
     if (!child.ok) { childFailed++; continue; }
@@ -240,11 +253,11 @@ export async function checkSitemap(
 
   const allUrls = [...urls];
   const apiRelevantUrls = filterApiRelevantUrls(allUrls);
-  const truncated = truncatedUrls || children.size > selected.length || childIndexes > 0 || childFailed > 0;
+  const truncated = truncatedUrls || childSitemapsTotal > selected.length || childIndexes > 0 || childFailed > 0;
   // A clipped URL names a different resource, so one longer than the sample bound is counted but not sampled.
   const reportedApiUrls = apiRelevantUrls.filter(url => url.length <= MAX_REPORTED_URL_LENGTH).slice(0, MAX_REPORTED_API_URLS);
   const data = { totalUrls: allUrls.length, apiRelevantUrls: reportedApiUrls, apiRelevantUrlsTotal: apiRelevantUrls.length,
-    ...(reportedApiUrls.length < apiRelevantUrls.length ? { apiRelevantUrlsTruncated: true } : {}), sitemapPaths, childSitemapsTotal: children.size,
+    ...(reportedApiUrls.length < apiRelevantUrls.length ? { apiRelevantUrlsTruncated: true } : {}), sitemapPaths, childSitemapsTotal,
     childSitemapsFetched: selected.length, childSitemapsFailed: childFailed, nestedIndexesSkipped: childIndexes,
     ignoredCrossOrigin: ignoredOrigins, truncated, oversized };
   let check: Check;
@@ -254,7 +267,7 @@ export async function checkSitemap(
         : incomplete ? "Sitemap discovery incomplete" : "No XML sitemap found" };
   } else if (!allUrls.length) {
     const detail = childFailed ? `Sitemap index found with ${childFailed} child sitemap(s) that failed to fetch`
-      : hasIndex && !children.size ? "Sitemap index references no child sitemaps on this origin"
+      : hasIndex && !hasSameSiteChild ? "Sitemap index references no child sitemaps on this origin"
       : "Sitemap found but contains no inspected page URLs";
     check = { id, label, status: "partial", detail, data };
   } else {

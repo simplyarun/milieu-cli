@@ -353,6 +353,9 @@ describe("runStandardsBridge", () => {
     const none = makeCtx({ shared: { pageBody: '<a href="/pricing">Pricing</a>' } });
     await runStandardsBridge(none);
     expect(none.shared.pageTermsUrl).toBeNull();
+    const external = makeCtx({ shared: { pageUrl: "https://other.test/", pageBody: '<a href="/terms">Terms</a>' } });
+    await runStandardsBridge(external);
+    expect(external.shared.pageTermsUrl).toBeNull();
   });
 
   it("stores what the contact check reports of security.txt in ctx.shared, and not the file", async () => {

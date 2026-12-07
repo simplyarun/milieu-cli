@@ -16,6 +16,7 @@ dist/
 
 # Internal planning docs — never commit publicly
 .planning/
+/.archify/
 docs/superpowers/
 AGENTS.md
 CLAUDE.md

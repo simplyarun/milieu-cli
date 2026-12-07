@@ -84,6 +84,40 @@ describe("checkGraphql", () => {
     expect(mockHttpGet).toHaveBeenCalledTimes(5);
   });
 
+  it("probes the homepage's canonical origin, including the auth control", async () => {
+    const landed = "https://www.example.com";
+    mockHttpGet.mockImplementation(async url => url === landed + "/graphql" ? make401() : make404());
+    expect((await checkGraphql("http://example.com", 500, landed + "/home")).check).toMatchObject({
+      status: "partial", data: { protected: true },
+    });
+    expect(mockHttpGet.mock.calls.map(([url]) => new URL(url).origin)).toEqual(Array(6).fill(landed));
+  });
+
+  it.each([307, 308])("resends a POST once after a same-site %i", async status => {
+    const origin = "https://example.com";
+    mockHttpGet.mockImplementation(async url => {
+      if (url === origin + "/graphql/") return makeSuccess(makeIntrospectionResponse());
+      if (url !== origin + "/graphql") return make404();
+      return { ok: false, error: { kind: "http_error", statusCode: status, message: "Redirect", url },
+        response: { status, headers: { location: "/graphql/" }, body: "" } };
+    });
+    expect((await checkGraphql(origin)).check).toMatchObject({ status: "pass", data: { path: "/graphql/" } });
+    expect(mockHttpGet).toHaveBeenCalledWith(origin + "/graphql/", expect.objectContaining({
+      method: "POST", body: expect.stringContaining("__schema"),
+    }));
+  });
+
+  it.each([[308, "https://other.example/graphql"], [301, "/graphql/"], [308, "http://example.com/graphql"]])(
+    "leaves the POST at its original URL on %i to %s", async (status, location) => {
+      mockHttpGet.mockResolvedValue(make404()).mockResolvedValueOnce({ ok: false,
+        error: { kind: "http_error", statusCode: status, message: "Redirect", url: "https://example.com/graphql" },
+        response: { status, headers: { location }, body: "" },
+      });
+      expect((await checkGraphql("https://example.com")).check).toMatchObject({ status: "fail", data: { measured: true } });
+      expect(mockHttpGet).toHaveBeenCalledTimes(5);
+    },
+  );
+
   it("sends POST requests with introspection query body", async () => {
     mockHttpGet.mockResolvedValue(make404());
     await checkGraphql("https://example.com");

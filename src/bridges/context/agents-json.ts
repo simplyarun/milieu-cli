@@ -9,7 +9,7 @@ export async function checkAgentsJson(baseUrl: string, timeout?: number): Promis
   const id = "context_agents_json";
   const label = "agents.json";
   const url = `${baseUrl}/.well-known/agents.json`;
-  const result = await httpGet(url, { timeout: Math.min(timeout ?? 10000, 3000), headers: { Accept: "application/json" } });
+  const result = await httpGet(url, { timeout, headers: { Accept: "application/json" } });
   const data = { url, measured: !unmeasured(result), statusCode: result.ok ? result.status : result.error.statusCode ?? null };
   if (unmeasured(result)) return { id, label, status: "error", detail: "agents.json could not be fully measured", data };
   if (!result.ok) return { id, label, status: "fail", detail: "No agents.json found at /.well-known/agents.json", data };

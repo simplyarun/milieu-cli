@@ -7,6 +7,11 @@ const children = (node?: DefaultTreeAdapterTypes.Node) => node && "childNodes" i
 const bodyNodes = (document: DefaultTreeAdapterTypes.Document) => children(children(document.childNodes.at(-1))[1]);
 
 describe("HTML inspection budgets", () => {
+  it("bounds consecutive replaced characters and allows ordinary CRLF line endings", () => {
+    const controls = "\r\0".repeat(MAX_NAME_CHARS / 2);
+    expect(() => parseHtml("<!--" + controls + "\r-->")).toThrow(HtmlLimitError);
+    expect(() => parseHtml("<!--" + controls + "\r\n-->")).not.toThrow();
+  });
   it("counts the document elements and comments", () => {
     expect(() => parseHtml("<main><!--Note--></main>", 5)).not.toThrow();
     expect(() => parseHtml("<main><!--Note--></main>", 4)).toThrow(HtmlLimitError);

@@ -85,6 +85,20 @@ describe("runContextBridge", () => {
     expect(result.checks.find(check => check.id === "context_tos_url")).toMatchObject({ status: "partial", data: { source: "page", url: "https://example.com/legal/terms" } });
   });
 
+  it("rejects a relative Terms link on a homepage redirected outside the scan site", async () => {
+    const result = await runContextBridge(makeCtx({ pageUrl: "https://other.test/", pageBody: '<a href="/terms">Terms</a>' }));
+    expect(result.checks.find(check => check.id === "context_tos_url")?.status).toBe("fail");
+  });
+
+  it("resolves the specification's relative Terms link against the document Standards verified", async () => {
+    const ctx = makeCtx({ openApiDetected: true, openApiSpec: { openapi: "3.1.0", info: { termsOfService: "terms" } },
+      openApiCheck: { id: "openapi_spec", label: "OpenAPI Spec", status: "pass", data: { documentUrl: "https://api.example.com/contract/spec.json" } } });
+    const result = await runContextBridge(ctx);
+    expect(result.checks.find(check => check.id === "context_tos_url")).toMatchObject({
+      status: "pass", data: { source: "spec", url: "https://api.example.com/contract/terms" },
+    });
+  });
+
   it("reports the security.txt contact that Standards read", async () => {
     const securityTxtContact = { detail: "Contact info found in security.txt: mailto:sec@example.com", data: { email: "sec@example.com", url: null } };
     const result = await runContextBridge(makeCtx({ securityTxtContact }));

@@ -70,11 +70,14 @@ export type DocState = "verified" | "homepage-fallback" | "login-interstitial" |
 export interface DocFetch {
   requestedUrl: string;
   response: HttpResponse;
+  /** The request inspected an eligible documentation link published on the homepage. */
+  linked?: boolean;
   state?: DocState;
   document?: ReturnType<typeof readDocument>;
 }
 export interface PublishedSources {
   homeLinks: URL[];
+  siteOrigins?: readonly string[];
   homeDocument?: ReturnType<typeof readDocument>;
   docs: DocFetch[];
 }
@@ -205,15 +208,20 @@ export function classifyDoc(doc: DocFetch, homeUrl?: string, homeBody?: string, 
   return DOC_HEADING.test(parsed.headings) && hasDocContent(parsed.text) ? "verified" : "unverified";
 }
 
-export function docFetchFor(link: URL, docs: PublishedSources["docs"]) {
-  return docs.find(({ requestedUrl, response }) => requestedUrl === link.href ||
-    (response.ok && (response.url === link.href || response.redirects.includes(link.href))));
+export function docFetchFor(link: URL, docs: PublishedSources["docs"], siteOrigins: readonly string[]) {
+  if (!siteOrigins.includes(link.origin)) return;
+  return docs.find(({ requestedUrl, response }) => {
+    if (!response.ok) return requestedUrl === link.href;
+    if (requestedUrl !== link.href && response.url !== link.href && !response.redirects.includes(link.href)) return false;
+    return [requestedUrl, ...response.redirects, response.url].every(raw => siteOrigins.includes(new URL(raw).origin));
+  });
 }
 
 export function linkedDocWasFetched(sources: PublishedSources, homepage: HttpSuccess): boolean {
+  const origins = sources.siteOrigins ?? [new URL(homepage.url).origin];
   return isCompleteHtml(homepage) && cleanFetch(homepage) && sources.homeLinks.some(link => {
     if (!isDeveloperDocsLink(link) || !safeUrl(link)) return false;
-    const doc = docFetchFor(link, sources.docs);
+    const doc = docFetchFor(link, sources.docs, origins);
     return !!doc && (doc.state ?? classifyDoc(doc, homepage.url, homepage.body)) === "verified";
   });
 }
@@ -254,12 +262,13 @@ export function contractRoutes(
     }
   }
   const homeSource = new URL(homepage.url);
+  const origins = sources.siteOrigins ?? [homeSource.origin];
   inspectLinks(homeSource.origin + homeSource.pathname, sources.homeLinks);
 
   const readDocs = new Set<string>();
   for (const link of sources.homeLinks) {
     if (!isDeveloperDocsLink(link) || targets.has(link.origin + link.pathname)) continue;
-    const doc = docFetchFor(link, sources.docs);
+    const doc = docFetchFor(link, sources.docs, origins);
     if (!doc || !safeUrl(link)) { complete = false; continue; }
     if (!doc.response.ok) {
       const status = doc.response.response?.status ?? doc.response.error.statusCode;

@@ -2,8 +2,9 @@ import type { DefaultTreeAdapterTypes } from "parse5";
 import { htmlElements } from "../../utils/html.js";
 import { documentBase, parseReference } from "../../utils/url.js";
 import { securityContact } from "../standards/well-known.js";
+import { relatedHost } from "../separation/published-routes.js";
 import type { Check } from "../../core/types.js";
-import type { ParsedOpenApiSpec } from "../schema/oas-types.js";
+import { openApiServerUrl, type ParsedOpenApiSpec } from "../schema/oas-types.js";
 
 const TERMS_PATH = /\/(?:terms|tos)(?=[-/.]|$)/i;
 
@@ -13,16 +14,18 @@ function webUrl(href: string, base?: string): URL | undefined {
   if (url?.protocol === "https:" || url?.protocol === "http:") return url;
 }
 
-export function extractTosUrl(text: string): string | null {
+export function extractTosUrl(text: string, siteUrl: string): string | null {
+  const site = new URL(siteUrl);
   for (const [raw] of text.matchAll(/https?:\/\/[^\s<>"'()\]]+/gi)) {
     // Starting only at the first character of a run keeps a long inner run of punctuation linear.
     const url = webUrl(raw.replace(/(?<![.,;:!?)}\]])[.,;:!?)}\]]+$/, ""));
-    if (url && TERMS_PATH.test(url.pathname)) return url.href;
+    if (url && relatedHost(url, site) && TERMS_PATH.test(url.pathname)) return url.href;
   }
   return null;
 }
 
-export function extractTosUrlFromHtml(html: string | Iterable<DefaultTreeAdapterTypes.Element>, baseUrl: string): string | null {
+export function extractTosUrlFromHtml(html: string | Iterable<DefaultTreeAdapterTypes.Element>, baseUrl: string, siteUrl = baseUrl): string | null {
+  const site = new URL(siteUrl);
   // A link left open is rebuilt in every later paragraph: judge each reference once, not once per copy. Only whether
   // it resolves is kept. Under a long base every resolved URL is as long, and a page of them outgrows the bridge's heap.
   const resolves = new Map<string, boolean>();
@@ -35,7 +38,10 @@ export function extractTosUrlFromHtml(html: string | Iterable<DefaultTreeAdapter
     if (element.tagName === "a") anchors.push(element);
   }
   // Under a base the scan cannot use (null), only an absolute link resolves.
-  const resolve = (href: string) => webUrl(href, base === null ? undefined : base ?? baseUrl);
+  const resolve = (href: string) => {
+    const url = webUrl(href, base === null ? undefined : base ?? baseUrl);
+    return url && relatedHost(url, site) ? url : undefined;
+  };
   for (const element of anchors) {
     const href = element.attrs.find(a => a.name === "href")?.value ?? "";
     if (!resolves.has(href)) {
@@ -53,7 +59,7 @@ export function extractTosUrlFromHtml(html: string | Iterable<DefaultTreeAdapter
         for (let i = node.childNodes.length - 1; i >= 0; i--) stack.push(node.childNodes[i]);
       }
     }
-    if (!/^terms(?: of (?:service|use)| (?:&|and) conditions)?$/i.test(text.join("").trim())) continue;
+    if (!/^terms(?: of (?:service|use)| (?:&|and) conditions)?$/i.test(text.join("").replace(/\s+/g, " ").trim())) continue;
     const url = resolve(href);
     if (url) return url.href;
   }
@@ -64,14 +70,17 @@ export function checkTosUrl(
   spec: ParsedOpenApiSpec | undefined,
   llmsTxtBody: string | null,
   pageBody: string | null,
-  baseUrl: string,
-  /** The link Standards read from the page. Given, the page is not parsed here. */
-  pageTermsUrl?: string | null,
+  pageUrl: string,
+  { siteUrl = pageUrl, documentUrl, pageTermsUrl }: {
+    siteUrl?: string;
+    documentUrl?: string;
+    /** The link Standards read from the page. Given, the page is not parsed here. */
+    pageTermsUrl?: string | null;
+  } = {},
 ): Check {
   const id = "context_tos_url";
   const label = "Terms of Service URL";
   const specTos = spec?.info?.termsOfService;
-  const url = typeof specTos === "string" ? parseReference(specTos) : null;
   function found(link: string, source: "spec" | "llms.txt" | "page"): Check {
     const status = source === "spec" ? "pass" : "partial";
     // A clipped URL could point to a different resource. Keep the finding and omit the value.
@@ -79,12 +88,23 @@ export function checkTosUrl(
       data: { source, url: null, urlOmitted: true } };
     return { id, label, status, detail: `Terms of Service URL found in ${source}: ${link}`, data: { source, url: link } };
   }
-  if (typeof specTos === "string" && (url?.protocol === "https:" || url?.protocol === "http:")) return found(specTos, "spec");
+  if (typeof specTos === "string" && specTos.trim()) {
+    let base: string | undefined;
+    if (typeof spec?.openapi === "string") {
+      base = documentUrl;
+      if (spec.openapi.startsWith("3.0.")) {
+        const server = Array.isArray(spec.servers) && spec.servers.length ? openApiServerUrl(spec.servers[0]) : "/";
+        base = server ? webUrl(server, documentUrl)?.href : undefined;
+      }
+    }
+    const url = parseReference(specTos, base);
+    if (url?.protocol === "https:" || url?.protocol === "http:") return found(url.href, "spec");
+  }
   if (llmsTxtBody) {
-    const link = extractTosUrl(llmsTxtBody);
+    const link = extractTosUrl(llmsTxtBody, siteUrl);
     if (link) return found(link, "llms.txt");
   }
-  const pageLink = pageTermsUrl !== undefined ? pageTermsUrl : pageBody ? extractTosUrlFromHtml(pageBody, baseUrl) : null;
+  const pageLink = pageTermsUrl !== undefined ? pageTermsUrl : pageBody ? extractTosUrlFromHtml(pageBody, pageUrl, siteUrl) : null;
   if (pageLink) return found(pageLink, "page");
   return { id, label, status: "fail", detail: "No Terms of Service URL found", data: { source: null, url: null } };
 }

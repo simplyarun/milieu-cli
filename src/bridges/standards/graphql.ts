@@ -1,6 +1,7 @@
 import { OVERSIZED, authDenied, isRecord, missingControl, readJson, spelledWord, unmeasured } from "./probe-evidence.js";
 import type { Check } from "../../core/types.js";
 import { httpGet } from "../../utils/http-client.js";
+import { effectiveOrigin, resolveRedirectUrl, sameSiteOrigin } from "../../utils/url.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -101,18 +102,32 @@ function isIntrospectionDisabled(body: string): boolean | typeof OVERSIZED {
 export async function checkGraphql(
   baseUrl: string,
   timeout?: number,
+  pageUrl?: string,
 ): Promise<GraphqlResult> {
   const id = "graphql_endpoint";
   const label = "GraphQL Endpoint";
 
-  const probe = (path: string) => httpGet(new URL(path, baseUrl).href, {
+  const origin = effectiveOrigin(baseUrl, pageUrl);
+  const post = (url: URL) => httpGet(url.href, {
     method: "POST", timeout, body: INTROSPECTION_QUERY, retry: false, captureFullErrorBody: true,
     headers: { "Content-Type": "application/json", Accept: "application/graphql-response+json, application/json;q=0.9" },
   });
+  async function probe(url: URL) {
+    const response = await post(url);
+    if (!response.ok && response.error.kind === "http_error" &&
+        (response.response?.status === 307 || response.response?.status === 308) && response.response.headers.location) {
+      const resolved = resolveRedirectUrl(response.response.headers.location, url.href);
+      if (resolved.ok) {
+        const target = new URL(resolved.url);
+        if (sameSiteOrigin(target, url)) return { url: target, response: await post(target) };
+      }
+    }
+    return { url, response };
+  }
   // Each answer is read as it arrives and its body let go. Five held while one is parsed are 26 MB, and twice that
   // when a body has a character outside Latin-1.
   const answers = await Promise.all(GRAPHQL_PATHS.map(async path => {
-    const response = await probe(path);
+    const { url, response } = await probe(new URL(path, origin));
     const complete = response.ok && !unmeasured(response);
     const introspection = complete ? parseIntrospectionResponse(response.body) : null;
     const body = complete ? response.body :
@@ -121,14 +136,13 @@ export async function checkGraphql(
     // A body too large to parse is too large for either reading, and one that answered is not a refusal.
     const disabled = introspection === OVERSIZED ? introspection : !!body && !introspection && isIntrospectionDisabled(body);
     return {
-      introspection, disabled, authDenied: authDenied(response), unmeasured: unmeasured(response),
+      url, introspection, disabled, authDenied: authDenied(response), unmeasured: unmeasured(response),
       budgetExhausted: !response.ok && response.error.kind === "request_budget_exhausted",
     };
   }));
 
   // Phase 1: Check for successful introspection (pass)
-  for (let i = 0; i < answers.length; i++) {
-    const { introspection } = answers[i];
+  for (const { url, introspection } of answers) {
     if (introspection && typeof introspection === "object") {
       const capabilities: string[] = [];
       if (introspection.queryType) capabilities.push("query");
@@ -140,9 +154,9 @@ export async function checkGraphql(
           id,
           label,
           status: "pass",
-          detail: `GraphQL endpoint at ${GRAPHQL_PATHS[i]} with ${capabilities.join(", ")} support`,
+          detail: `GraphQL endpoint at ${url.pathname} with ${capabilities.join(", ")} support`,
           data: {
-            path: GRAPHQL_PATHS[i],
+            path: url.pathname,
             introspectionEnabled: true,
             hasQueries: introspection.queryType,
             hasMutations: introspection.mutationType,
@@ -155,16 +169,16 @@ export async function checkGraphql(
   }
 
   // Phase 2: Check for introspection-disabled endpoints (partial)
-  const refused = answers.findIndex(answer => answer.disabled === true);
-  if (refused !== -1) {
+  const refused = answers.find(answer => answer.disabled === true);
+  if (refused) {
     return {
       check: {
         id,
         label,
         status: "partial",
-        detail: `GraphQL endpoint detected at ${GRAPHQL_PATHS[refused]} (introspection disabled)`,
+        detail: `GraphQL endpoint detected at ${refused.url.pathname} (introspection disabled)`,
         data: {
-          path: GRAPHQL_PATHS[refused],
+          path: refused.url.pathname,
           introspectionEnabled: false,
         },
       },
@@ -173,17 +187,18 @@ export async function checkGraphql(
   }
 
   // Phase 3: Check for auth-protected endpoints (partial)
-  const i = answers.findIndex(answer => answer.authDenied);
-  if (i !== -1) {
-    if (missingControl(await probe(new URL("milieu-graphql-control", new URL(GRAPHQL_PATHS[i], baseUrl)).pathname))) {
+  const protectedEndpoint = answers.find(answer => answer.authDenied);
+  if (protectedEndpoint) {
+    const { response } = await probe(new URL("milieu-graphql-control", protectedEndpoint.url));
+    if (missingControl(response)) {
       return {
         check: {
           id,
           label,
           status: "partial",
-          detail: `GraphQL endpoint detected at ${GRAPHQL_PATHS[i]} (authentication required)`,
+          detail: `GraphQL endpoint detected at ${protectedEndpoint.url.pathname} (authentication required)`,
           data: {
-            path: GRAPHQL_PATHS[i],
+            path: protectedEndpoint.url.pathname,
             introspectionEnabled: false,
             protected: true,
           },

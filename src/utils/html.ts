@@ -118,8 +118,21 @@ class TableTextParser extends Parser<DefaultTreeAdapterMap> {
   }
 }
 
+/** parse5 rewrites lone CRs and NULs one character at a time, including inside comments and attributes. */
+function hasOverlongControlRun(html: string): boolean {
+  if (html.length <= MAX_NAME_CHARS) return false;
+  let run = 0;
+  for (let i = 0; i < html.length; i++) {
+    const code = html.charCodeAt(i);
+    if (code === 0 || (code === 13 && html.charCodeAt(i + 1) !== 10)) {
+      if (++run > MAX_NAME_CHARS) return true;
+    } else run = 0;
+  }
+  return false;
+}
+
 export function parseHtml(html: string, maxNodes = MAX_HTML_NODES, maxNesting = MAX_HTML_NESTING): DefaultTreeAdapterTypes.Document {
-  if (hasOverlongNames(html)) throw new HtmlLimitError();
+  if (hasOverlongControlRun(html) || hasOverlongNames(html)) throw new HtmlLimitError();
   let nodes = 0, nesting = 0;
   const formatting = new WeakMap<DefaultTreeAdapterTypes.Node, number>();
   // Counted in quarters of a node.

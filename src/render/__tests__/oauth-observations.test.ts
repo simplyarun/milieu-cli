@@ -31,3 +31,13 @@ it("ignores unrelated, malformed and unrecognized observations", () => {
     expect(oauthObservationLines({ id, data: { oauth } })).toEqual([]);
   }
 });
+
+it("renders omitted locations and keeps their verification result", () => {
+  const oauth = { verification: "verified", resourceMetadataOmitted: true, issuerOmitted: true,
+    registrationEndpointOmitted: true, deviceAuthorizationEndpointOmitted: true };
+  expect(oauthObservationLines({ id, data: { oauth } })).toEqual([
+    "Advertised resource metadata: (URL exceeds display limit)", "Matched protected resource and issuer metadata.",
+    "Advertised issuer: (URL exceeds display limit)", "Advertised registration endpoint: (URL exceeds display limit)",
+    "Advertised device authorization endpoint: (URL exceeds display limit)",
+  ]);
+});

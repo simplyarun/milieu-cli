@@ -88,6 +88,13 @@ it("uses parsed anchors and limits API links to related sites and first path seg
   expect(checkApiPresence(false, sources(html), {}, false, "https://example.com").status).toBe("fail");
 });
 
+it("records the origin of an API link on a homepage that landed on another site", () => {
+  const body = sources('<a href="/api/v1/status">Status</a>');
+  const read = (landed: string) => checkApiPresence(false, body, {}, false, landed, "http://example.com").data?.apiLinks;
+  expect(read("https://www.example.com")).toEqual(["/api/v1/status"]);
+  expect(read("https://product.example.org")).toEqual(["https://product.example.org/api/v1/status"]);
+});
+
 it("keeps a real API link in a large rendered article", () => {
   const sections = Array.from({ length: 2500 }, (_, i) => `<section><p>Reference entry ${i}</p><a href="/examples/${i}">Example</a></section>`);
   const report = checkApiPresence(false, sources(sections.join("") + '<a href="/api/v2">API</a>'), {});

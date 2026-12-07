@@ -118,8 +118,8 @@ const explanations: Record<string, ExplanationEntry> = {
 
   // Bridge 4: Schema
   schema_operation_ids: {
-    pass: "All operations have operationId — agents can map every API capability to a callable function.",
-    fail: "Operations lack operationId — agents cannot reliably reference or call your API endpoints by name.",
+    pass: "Each operation has a unique operationId, so agents can reference it by name.",
+    fail: "Missing or shared operation IDs prevent agents from reliably referencing operations by name.",
     default: "operationId is the machine-readable function name that AI agents use to call your API endpoints.",
   },
   schema_types_defined: {

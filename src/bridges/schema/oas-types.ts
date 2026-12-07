@@ -1,4 +1,5 @@
 import { isRecord } from "../../utils/record.js";
+import { parseReference } from "../../utils/url.js";
 import { resolvePathItem, type SchemaWorkBudget } from "./schema-sources.js";
 
 export interface OasParameter {
@@ -108,7 +109,7 @@ export interface ParsedOpenApiSpec {
 }
 
 const HTTP_METHODS = [
-  "get", "post", "put", "patch", "delete", "options", "head", "trace",
+  "get", "post", "put", "patch", "delete", "options", "head", "trace", "query",
 ] as const;
 
 // Context probes append only root-relative paths on the scanned origin.
@@ -133,11 +134,13 @@ export function collectOperations(
 ): Array<[string, string, OasOperation]> {
   if (!spec?.paths) return [];
   const ops: Array<[string, string, OasOperation]> = [];
+  const supportsQuery = /^3\.(?:[2-9]|\d{2,})\./.test(spec.openapi ?? "");
   for (const path of Object.keys(spec.paths)) {
     if (!apiPath(path)) continue;
     const pathItem = resolvePathItem(spec, path, budget);
     if (!pathItem) continue;
     for (const method of HTTP_METHODS) {
+      if (method === "query" && !supportsQuery) continue;
       const op = pathItem[method];
       if (op && typeof op === "object" && !Array.isArray(op)) {
         ops.push([path, method, op as OasOperation]);
@@ -161,7 +164,10 @@ export function openApiServerUrl(server: unknown): string | null {
 /** The base path of a Swagger server when it can be sampled on the scan origin. */
 export function swaggerBasePath(spec: ParsedOpenApiSpec, origin: string): string | null {
   const url = new URL(origin);
-  if (spec.host !== undefined && spec.host !== url.host) return null;
+  if (spec.host !== undefined) {
+    if (typeof spec.host !== "string" || !spec.host || /[\s/?#@\\]/.test(spec.host)) return null;
+    if (parseReference(url.protocol + "//" + spec.host)?.host !== url.host) return null;
+  }
   if (spec.schemes !== undefined && (!Array.isArray(spec.schemes) || !spec.schemes.includes(url.protocol.slice(0, -1)))) return null;
   const base = spec.basePath ?? "/";
   return typeof base === "string" && /^\/(?!\/)/.test(base) && !/[{}?#\\]/.test(base) ? base.replace(/\/$/, "") : null;

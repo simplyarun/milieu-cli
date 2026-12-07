@@ -99,7 +99,11 @@ export function buildProgram(): Command {
         }
 
         // ora treats 0 columns as a real width and then loops forever clearing lines.
-        const spinner = jsonMode || quiet || !process.stderr.isTTY || !((process.stderr.columns ?? 0) > 0) ? undefined : ora({ text: "Scanning...", ...(opts.color === false && { color: false }) }).start();
+        const spinner = jsonMode || quiet || !process.stderr.isTTY || !((process.stderr.columns ?? 0) > 0) ? undefined : ora({
+          text: "Scanning...",
+          discardStdin: false,
+          ...((opts.color === false || process.env.NO_COLOR) && { color: false }),
+        }).start();
         let outcome;
         try {
           outcome = await scan(url, { ...options, onProgress: spinner ? stage => { spinner.text = stage; } : undefined });

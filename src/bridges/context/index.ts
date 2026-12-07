@@ -33,7 +33,11 @@ export async function runContextBridge(ctx: ScanContext): Promise<BridgeResult<5
 
   // Synchronous checks
   const authClarityCheck = checkAuthClarity(spec);
-  const tosCheck = checkTosUrl(spec, llmsTxtBody, pageBody, ctx.shared.pageUrl ?? ctx.baseUrl, ctx.shared.pageTermsUrl);
+  const documentUrl = ctx.shared.openApiCheck?.data?.documentUrl;
+  const tosCheck = checkTosUrl(spec, llmsTxtBody, pageBody, ctx.shared.pageUrl ?? ctx.baseUrl, {
+    siteUrl: ctx.baseUrl, documentUrl: typeof documentUrl === "string" ? documentUrl : undefined,
+    pageTermsUrl: ctx.shared.pageTermsUrl,
+  });
   const versioningCheck = checkVersioningSignal(spec, rate.headers);
   const contactCheck = checkContactInfo(spec, ctx.shared.securityTxtContact ?? null);
 

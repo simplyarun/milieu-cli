@@ -20,6 +20,7 @@ describe("OpenAPI spec URL extraction", () => {
   }
 
   it.each([
+    ["a plain link to a .yml file", '<a href="/static/openapi.yml">API contract</a>', "/static/openapi.yml"],
     ["a Swagger UI configUrl", `SwaggerUIBundle({\n  dom_id: "#swagger-ui",\n  configUrl: "/v3/api-docs/swagger-config"\n})`, "/v3/api-docs/swagger-config"],
     ["an unquoted spec URL in a template literal", "const home = `https://example.com/guide`, spec = `https://example.com/reference/openapi.json`;", "/reference/openapi.json"],
     ["an initializer whose url follows a urls array", `SwaggerUIBundle({ urls: [{url: "/a/spec.json", name: "A"}], dom_id: "#x" })`, "/a/spec.json"],
