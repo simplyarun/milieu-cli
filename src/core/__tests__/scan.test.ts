@@ -105,13 +105,13 @@ const mockBridge1Abort: BridgeResult = {
   id: 1,
   name: "Reachability",
   status: "evaluated",
-  score: 0,
-  scoreLabel: "fail",
+  score: null,
+  scoreLabel: null,
   checks: [
     {
-      id: "https",
+      id: "https_available",
       label: "HTTPS available",
-      status: "fail",
+      status: "error",
       detail: "DNS resolution failed",
     },
   ],
@@ -155,7 +155,16 @@ describe("scan", () => {
     expect(result.bridges[0].abort).toBe(true);
     expect(result.bridges.slice(1).every(b => b.status === "not_evaluated")).toBe(true);
     expect(result.bridges.slice(1).every(b => b.score === null && b.scoreLabel === null)).toBe(true);
-    expect(result.overallScore).toBe(0);
+    expect(result).toMatchObject({ incomplete: true, overallScore: null, overallScoreLabel: null });
+  });
+
+  it("keeps a measured zero distinct from an unscored scan", async () => {
+    vi.mocked(runReachabilityBridge).mockResolvedValueOnce({
+      ...mockBridge1Normal, score: 0, scoreLabel: "fail", checks: [{ id: "http_status", label: "HTTP Status", status: "fail" }],
+    });
+    vi.mocked(runStandardsBridge).mockRejectedValueOnce(new Error("limit"));
+    const result = await scan("https://example.com");
+    expect(result).toMatchObject({ ok: true, incomplete: false, overallScore: 0, overallScoreLabel: "fail" });
   });
 
   it("averages only non-null scores (excludes Bridge 3)", async () => {
@@ -196,7 +205,7 @@ describe("scan", () => {
     vi.mocked(runReachabilityBridge).mockResolvedValueOnce(mockBridge1Abort);
     const aborted = await scan("https://example.com");
     assertOk(aborted);
-    expect(aborted.bridges[0].measurement).toEqual({ measured: 1, eligible: 1 });
+    expect(aborted.bridges[0].measurement).toEqual({ measured: 0, eligible: 1 });
     expect(aborted.bridges.slice(1).every(b => b.measurement === undefined)).toBe(true);
   });
 
@@ -280,7 +289,7 @@ describe("scan", () => {
     assertOk(result);
     expect(result.bridges[0]).toMatchObject({ status: "not_evaluated", score: null, message: "Analysis heap limit exceeded" });
     expect(result.bridges.slice(1).every(b => b.status === "not_evaluated")).toBe(true);
-    expect(result.incomplete).toBe(false);
+    expect(result).toMatchObject({ incomplete: true, overallScore: null, overallScoreLabel: null });
     expect(runStandardsBridge).not.toHaveBeenCalled();
   });
 

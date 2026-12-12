@@ -15,7 +15,7 @@ const ABORT_ERRORS = new Set(["dns", "connection_refused", "ssl_error", "ssrf_bl
  * Check HTTPS availability via HEAD request to https://<domain>.
  *
  * Any response (even 4xx/5xx) means HTTPS works.
- * Abort-worthy errors: dns, connection_refused, ssl_error.
+ * A policy block or transport error without TLS evidence leaves HTTPS unmeasured.
  */
 export async function checkHttps(
   domain: string,
@@ -61,8 +61,8 @@ export async function checkHttps(
     check: {
       id: "https_available",
       label: "HTTPS Available",
-      status: "fail",
-      detail: message,
+      status: kind === "ssl_error" ? "fail" : "error",
+      detail: kind === "ssrf_blocked" ? "HTTPS probe blocked before TLS: " + message : message,
     },
     abort,
     abortReason: abort ? kind : undefined,

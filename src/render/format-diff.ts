@@ -119,14 +119,18 @@ function settingsLines(diff: ReportDiff): string[] {
     "  " + labels[setting] + ": " + (before ?? "unrecorded") + " → " + (after ?? "unrecorded"))];
 }
 
+function coverageWarning(diff: ReportDiff): string {
+  const reports = [diff.baseIncomplete && "base", diff.headIncomplete && "candidate"].filter(Boolean);
+  return "Coverage is incomplete in " + reports.join(" and ") + ". Check reachability and request limits.";
+}
+
 function markdownSummary(diff: ReportDiff): string {
   const version = /^\d{1,8}\.\d{1,8}\.\d{1,8}(?:-(?:rc|alpha|beta|next)\.\d{1,8})?$/.test(diff.version) ? diff.version : "unverified";
   const lines = ["## Milieu release comparison", "", MARKDOWN_FENCE + "text", "Base       " + publicOrigin(diff.baseOrigin),
     "Candidate  " + publicOrigin(diff.headOrigin), "Scanner    " + version];
   lines.push(...settingsLines(diff));
   if (diff.baseIncomplete || diff.headIncomplete) {
-    const which = [diff.baseIncomplete && "base", diff.headIncomplete && "candidate"].filter(Boolean).join(" and ");
-    lines.push("Request budget exhausted in " + which + ". Coverage is incomplete.");
+    lines.push(coverageWarning(diff));
   }
   if (!diff.findings.length) lines.push("No differences in comparable observations.");
   // Reserve the omission notice, closing fence and CLI newline. Select regressions before inventory
@@ -161,8 +165,7 @@ export function formatReportDiff(diff: ReportDiff, markdown = false): string {
   ];
   lines.push(...settingsLines(diff));
   if (diff.baseIncomplete || diff.headIncomplete) {
-    const reports = [diff.baseIncomplete && "base", diff.headIncomplete && "candidate"].filter(Boolean);
-    lines.push("Request budget exhausted in " + reports.join(" and ") + ". Coverage is incomplete.");
+    lines.push(coverageWarning(diff));
   }
   for (const finding of diff.findings) {
     lines.push("", "Bridge " + finding.bridgeId + " · " + finding.bridgeName + " · " + finding.kind,

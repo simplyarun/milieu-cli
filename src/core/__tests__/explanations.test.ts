@@ -4,21 +4,17 @@ import {
 } from "../explanations.js";
 
 describe("resolveExplanation", () => {
-  it("returns the plain string for a plain-string entry", () => {
-    const result = resolveExplanation("https_available", "pass");
-    expect(result).toBe(
-      "HTTPS is required for secure communication. AI agents refuse to interact with insecure endpoints.",
-    );
+  it("distinguishes an unavailable probe from a TLS failure", () => {
+    expect(resolveExplanation("https_available", "pass")).toContain("answered over HTTPS");
+    expect(resolveExplanation("https_available", "fail")).toContain("TLS handshake failed");
+    expect(resolveExplanation("https_available", "error")).toContain("could not verify HTTPS");
+    expect(resolveExplanation("http_status", "error")).toContain("could not measure");
   });
 
-  it("returns the same string for all statuses on a plain-string entry", () => {
-    const pass = resolveExplanation("https_available", "pass");
-    const fail = resolveExplanation("https_available", "fail");
-    const partial = resolveExplanation("https_available", "partial");
-    const error = resolveExplanation("https_available", "error");
-    expect(pass).toBe(fail);
-    expect(fail).toBe(partial);
-    expect(partial).toBe(error);
+  it("returns the same text for all statuses on a plain-string entry", () => {
+    const pass = resolveExplanation("crawler_policy_gptbot", "pass");
+    expect(pass).toContain("GPTBot");
+    expect(resolveExplanation("crawler_policy_gptbot", "error")).toBe(pass);
   });
 
   it("returns the status-specific string when available", () => {
@@ -34,11 +30,7 @@ describe("resolveExplanation", () => {
   });
 
   it("falls back to default when status key is missing", () => {
-    // http_status has pass, fail, partial, default — but not error
-    const result = resolveExplanation("http_status", "error");
-    expect(result).toBe(
-      "A non-200 status means agents can't reliably reach your content.",
-    );
+    expect(resolveExplanation("robots_txt", "error")).toContain("Crawlers consult");
   });
 
   it("returns undefined for unknown check ID", () => {

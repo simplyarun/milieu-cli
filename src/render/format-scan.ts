@@ -53,14 +53,16 @@ export function formatScanOutput(
 
   lines.push("");
 
-  // Overall score (colored by score label)
-  const colorize = scoreColorFn(result.overallScoreLabel);
-  const scoredBridges = result.bridges.filter(b => b.id !== 3);
-  const scoredCount = scoredBridges.filter(b => b.score !== null).length;
-  const scoreLine = `Overall Score: ${colorize(String(result.overallScore))} (${result.overallScoreLabel}) · ${scoredCount} of ${scoredBridges.length} bridges scored`;
-  lines.push(bold(scoreLine));
+  if (result.overallScore === null || result.overallScoreLabel === null) {
+    lines.push(bold("Scan incomplete. No overall score is available."));
+  } else {
+    const colorize = scoreColorFn(result.overallScoreLabel);
+    const scoredBridges = result.bridges.filter(b => b.id !== 3);
+    const scoredCount = scoredBridges.filter(b => b.score !== null).length;
+    lines.push(bold(`Overall Score: ${colorize(String(result.overallScore))} (${result.overallScoreLabel}) · ${scoredCount} of ${scoredBridges.length} bridges scored`));
+  }
 
-  if (result.incomplete) {
+  if (result.requestContext ? result.requestContext.denied > 0 : result.incomplete && result.overallScore !== null) {
     lines.push(yellow((asciiTerminal() ? "! " : "⚠ ") + "Scan incomplete: request budget exhausted — some checks were skipped, not failed. Raise --max-requests to cover the full scan."));
   }
 

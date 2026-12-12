@@ -42,16 +42,23 @@ describe("checkHttps", () => {
     expect((await checkHttps("example.com")).check.status).toBe("pass");
   });
 
-  it("aborts on DNS failure", async () => {
+  it("aborts without grading HTTPS on DNS failure", async () => {
     mockHttpGet.mockResolvedValue({
       ok: false,
       error: { kind: "dns", message: "DNS resolution failed", url: "https://example.com" },
     });
     const result = await checkHttps("example.com");
-    expect(result.check.status).toBe("fail");
+    expect(result.check.status).toBe("error");
     expect(result.abort).toBe(true);
     expect(result.abortReason).toBe("dns");
   });
+
+  it.each(["ssrf_blocked", "connection_refused", "timeout", "network_error", "ssl_error"] as const)(
+    "only fails a TLS check on TLS evidence (%s)", async kind => {
+      mockHttpGet.mockResolvedValue({ ok: false, error: { kind, message: kind, url: "https://example.com" } });
+      const result = await checkHttps("example.com");
+      expect(result.check.status).toBe(kind === "ssl_error" ? "fail" : "error");
+    });
 
   it("reports error without aborting when the probe was denied by the scan budget", async () => {
     mockHttpGet.mockResolvedValue({

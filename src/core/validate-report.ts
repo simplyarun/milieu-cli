@@ -45,7 +45,9 @@ export function validateReport(value: unknown): asserts value is ScanResult {
   if (!isRecord(value) || value.ok !== true || typeof value.version !== "string" || !value.version ||
       typeof value.scannedOrigin !== "string" || typeof value.incomplete !== "boolean" ||
       typeof value.url !== "string" || typeof value.timestamp !== "string" || !isDuration(value.durationMs) ||
-      !isScore(value.overallScore) || typeof value.overallScoreLabel !== "string" || !SCORE_LABELS.has(value.overallScoreLabel) ||
+      (value.overallScore === null
+        ? value.overallScoreLabel !== null || !value.incomplete
+        : !isScore(value.overallScore) || typeof value.overallScoreLabel !== "string" || !SCORE_LABELS.has(value.overallScoreLabel)) ||
       !Array.isArray(value.bridges) || value.bridges.length !== BRIDGE_NAMES.length) {
     throw new Error("expected a five-bridge scan report with version, scannedOrigin and incomplete");
   }
@@ -57,7 +59,7 @@ export function validateReport(value: unknown): asserts value is ScanResult {
         (ctx.deadlineMs !== undefined && (!integer(ctx.deadlineMs, 1) || ctx.deadlineMs > 2_147_483_647)) ||
         (ctx.registryLookup !== undefined && typeof ctx.registryLookup !== "boolean") ||
         !integer(ctx.maxConcurrency, 1) || !integer(ctx.maxRequests, 1) || !integer(ctx.started, 0) ||
-        !integer(ctx.denied, 0) || ctx.started > ctx.maxRequests || (ctx.denied > 0) !== value.incomplete ||
+        !integer(ctx.denied, 0) || ctx.started > ctx.maxRequests || (ctx.denied > 0 || value.overallScore === null) !== value.incomplete ||
         (ctx.denied > 0 && ctx.started !== ctx.maxRequests)) throw new Error("invalid scan request context");
   }
   for (const [index, bridge] of value.bridges.entries()) {
@@ -66,7 +68,7 @@ export function validateReport(value: unknown): asserts value is ScanResult {
         bridge.id !== index + 1 || (bridge.status !== "evaluated" && bridge.status !== "not_evaluated") ||
         !isDuration(bridge.durationMs) || !Array.isArray(bridge.checks) ||
         ((bridge.score === null) !== (bridge.scoreLabel === null)) ||
-        (bridge.id === 3 && bridge.score !== null) ||
+        ((bridge.id === 3 || value.overallScore === null) && bridge.score !== null) ||
         (bridge.status === "not_evaluated" && (bridge.score !== null || bridge.checks.length > 0)) ||
         (bridge.score !== null && !isScore(bridge.score)) ||
         (bridge.scoreLabel !== null && (typeof bridge.scoreLabel !== "string" || !SCORE_LABELS.has(bridge.scoreLabel))) ||

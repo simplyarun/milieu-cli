@@ -48,6 +48,33 @@ function routeReport(routes: Array<[string, string]>, complete = true, scannedOr
 }
 
 describe("offline scan report comparison", () => {
+  it("accepts an unscored report only with an incomplete flag, null label and no graded bridges", () => {
+    const blocked = report([1, check("https_available", "error")]);
+    blocked.requestContext = { timeoutMs: 1000, maxConcurrency: 2, maxRequests: 20, started: 0, denied: 0 };
+    Object.assign(blocked, { overallScore: null, overallScoreLabel: null, incomplete: true });
+    Object.assign(blocked.bridges[0], { abort: true, abortReason: "ssrf_blocked" });
+    expect(() => parseScanReport(blocked)).toThrow();
+    for (const bridge of blocked.bridges) {
+      bridge.score = bridge.scoreLabel = null;
+      if (bridge.id !== 1) bridge.status = "not_evaluated";
+    }
+    expect(parseScanReport(blocked)).toEqual(blocked);
+    expect(() => parseScanReport({ ...blocked, overallScoreLabel: "fail" })).toThrow();
+    expect(() => parseScanReport({ ...blocked, incomplete: false })).toThrow();
+    expect(compareReports(blocked, blocked).findings).toEqual([]);
+  });
+
+  it("treats a policy block as lost coverage even in legacy reports that failed HTTPS", () => {
+    const good = report([1, check("https_available", "pass")]);
+    const blocked = report([1, check("https_available", "fail")]);
+    Object.assign(blocked.bridges[0], { abort: true, abortReason: "ssrf_blocked", score: 0, scoreLabel: "fail" });
+    for (const [a, b] of [[good, blocked], [blocked, good]]) {
+      expect(compareReports(a, b).findings).toMatchObject([
+        { kind: "inconclusive", bridgeId: 1, checkId: null, evidence: { kind: "coverage" } },
+      ]);
+    }
+  });
+
   it("reads reordered aborted 0.3.2 reports without changing the saved scores", () => {
     const archived = report();
     archived.bridges[0].abort = true;

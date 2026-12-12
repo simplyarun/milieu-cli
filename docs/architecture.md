@@ -6,7 +6,7 @@ Reviewed against `800a7cc` (0.5.1). The scanner answers five questions about one
 
 | Stage | Produces | If it cannot complete |
 | --- | --- | --- |
-| Reachability | Homepage and robots evidence | An unreachable target scores zero and stops. An analysis limit leaves all five unmeasured. Unexpected worker failure fails the scan. |
+| Reachability | Homepage and robots evidence | An abort preserves the checks and stops downstream work. An abort or analysis limit leaves the scan incomplete and unscored. Unexpected worker failure fails the scan. |
 | Standards | Contract text, discovery results and metadata | Keep Reachability and skip the three consumers. |
 | Separation | Unscored integration inventory | Schema and Context can still run. |
 | Schema and Context | Independent assessments in parallel | Keep the sibling's result when either fails. |
@@ -24,7 +24,7 @@ Reviewed against `800a7cc` (0.5.1). The scanner answers five questions about one
 
 ## Recommended next changes
 
-1. **Explain CI failures in JSON.** The report's `incomplete` flag records denied requests. The CLI's `--require-complete` also rejects skipped bridges and errored checks. Expose a pure function returning reason codes with bridge and check IDs, then use it in the CLI. Preserve the existing flag and exit codes. Test an exhausted budget, a worker limit, a policy skip and an ordinary measured failure separately.
+1. **Explain CI failures in JSON.** The report's `incomplete` flag records unavailable scores and denied requests. The CLI's `--require-complete` also rejects skipped bridges and errored checks. Expose a pure function returning reason codes with bridge and check IDs, then use it in the CLI. Preserve the existing flag and exit codes. Test an exhausted budget, a worker limit, a policy skip and an ordinary measured failure separately.
 2. **Expand offline calibration.** The 17 labeled cases cover MCP, docs and OAuth. Add paired OpenAPI responses for absent, protected, truncated and readable documents. Assert discovery status, Schema score or null, Context evidence and diff classification. Compare the same fixtures across packed versions before changing scoring.
 3. **Keep comparison rules independently testable.** The [diff module](../src/core/diff.ts) already dispatches through an evidence comparator map. Move route and document comparisons behind that interface as they evolve. Keep version checks, origin mapping, finding order and byte limits in one place. Require identical JSON and Markdown on saved report pairs, including historical reports.
 4. **Measure before tuning.** Record request counts, peak memory and elapsed time for small, large and budget-limited offline fixtures. Use deterministic request counts as regression checks. Treat timing as diagnostic until variance is known.

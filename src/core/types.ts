@@ -67,7 +67,7 @@ export type BridgeResult<Id extends BridgeId = BridgeId> = typeof BRIDGES[Id] & 
   measurement?: { measured: number; eligible: number };
   /** If true, scan should abort -- no further bridges attempted */
   abort?: boolean;
-  /** Network error that stopped the scan */
+  /** Transport error or address policy that stopped the scan */
   abortReason?: string;
 };
 
@@ -163,7 +163,7 @@ export interface ScanResult {
   url: string;
   /** Normalized origin actually scanned; paths and query strings are not scoped */
   scannedOrigin: string;
-  /** True when the scan request budget ran out and at least one probe was skipped — treat affected checks as unmeasured, not failing */
+  /** True when no overall score was possible or the request budget denied a probe */
   incomplete: boolean;
   /** Absent from reports produced before request context was recorded. */
   requestContext?: ScanRequestSummary;
@@ -171,10 +171,10 @@ export interface ScanResult {
   timestamp: string;
   /** Total scan duration in milliseconds */
   durationMs: number;
-  /** Rounded average of available numeric scores for Bridges 1, 2, 4 and 5 */
-  overallScore: number;
-  /** Overall score category */
-  overallScoreLabel: "pass" | "partial" | "fail";
+  /** Rounded average of scored bridges, or null when none could be scored. */
+  overallScore: number | null;
+  /** Null when the overall score is unavailable. */
+  overallScoreLabel: "pass" | "partial" | "fail" | null;
   /** Results for each bridge (always 5 entries, in order) */
   bridges: [BridgeResult<1>, BridgeResult<2>, BridgeResult<3>, BridgeResult<4>, BridgeResult<5>];
 }

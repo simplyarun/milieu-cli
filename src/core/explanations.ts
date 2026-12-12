@@ -8,13 +8,17 @@ export type ExplanationEntry =
 /** Static explanations for why each check matters for AI agent readiness */
 const explanations: Record<string, ExplanationEntry> = {
   // Bridge 1: Reachability
-  https_available:
-    "HTTPS is required for secure communication. AI agents refuse to interact with insecure endpoints.",
+  https_available: {
+    pass: "The server answered over HTTPS.",
+    fail: "The TLS handshake failed. Clients may be unable to establish a secure connection.",
+    error: "Milieu could not verify HTTPS availability from this network.",
+    default: "HTTPS protects communication between agents and the server.",
+  },
   http_status: {
     pass: "Your product surface returns a clean 200 response — agents can reach your content without issues.",
     fail: "Agents can't reach your content. Non-200 responses block automated workflows entirely.",
     partial: "Agents may not receive all of your content: the response was a redirect, a partial body, or too large to inspect.",
-    default: "A non-200 status means agents can't reliably reach your content.",
+    error: "Milieu could not measure the HTTP status of the requested page.",
   },
   robots_txt: {
     pass: "This origin publishes crawling instructions in robots.txt.",

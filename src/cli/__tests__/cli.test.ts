@@ -374,7 +374,7 @@ describe("CLI", () => {
     const report = structuredClone(mockScanResult);
     Object.assign(report.bridges[0], { status: "not_evaluated", score: null, scoreLabel: null,
       checks: [], message: "Host V8 settings\u009bexceed the analysis heap limit" });
-    report.overallScore = 0;
+    Object.assign(report, { overallScore: null, overallScoreLabel: null, incomplete: true });
     mockScan.mockResolvedValueOnce(report);
     await createProgram().parseAsync(["node", "milieu", "scan", "example.com", ...flags]);
     expect(process.exitCode).toBe(1);

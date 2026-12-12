@@ -120,6 +120,7 @@ describe("scan() scoring is monotone and reproducible", () => {
     const withSpec = await scan("https://example.com", { silent: true });
     assertOk(withSpec);
 
+    if (noSpec.overallScore === null) throw new Error("Expected a scored baseline");
     // The whole point of monotone scoring: adding a signal can only help.
     expect(withSpec.overallScore).toBeGreaterThanOrEqual(noSpec.overallScore);
     // And in this case it strictly helps — the spec is discoverable.

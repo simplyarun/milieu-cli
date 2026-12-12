@@ -123,14 +123,17 @@ export function buildProgram(): Command {
           console.log(opts.color === false ? stripVTControlCharacters(output) : output);
         }
 
-        if (result.bridges[0].abort) {
+        if (result.bridges[0].abortReason === "ssrf_blocked") {
+          process.exitCode = 1;
+          if (!jsonMode && !quiet) process.stderr.write("Scan blocked (ssrf_blocked). The target resolves to a restricted address. Check VPN or proxy DNS settings.\n");
+        } else if (result.bridges[0].abort) {
           process.exitCode = 1;
           if (!jsonMode && !quiet) process.stderr.write("Target unreachable: " + terminalText(result.bridges[0].abortReason ?? "unknown") + "\n");
         } else if (result.bridges[0].status === "not_evaluated") {
           process.exitCode = 1;
           if (!jsonMode && !quiet) process.stderr.write("Reachability not evaluated: " + terminalText(result.bridges[0].message ?? "unknown") + "\n");
         }
-        if (threshold !== undefined && result.overallScore < threshold) {
+        if (result.overallScore === null || (threshold !== undefined && result.overallScore < threshold)) {
           process.exitCode = 1;
         }
         if (opts.requireComplete && (result.incomplete || result.bridges.some(bridge =>

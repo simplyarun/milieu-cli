@@ -97,7 +97,10 @@ describe("runReachabilityBridge under request-budget exhaustion", () => {
     mockHttpGet.mockResolvedValue({ ok: false, error: {
       kind: "ssrf_blocked", message: "Blocked address", url: "https://example.com",
     } });
-    expect((await runReachabilityBridge(makeCtx())).abortReason).toBe("ssrf_blocked");
+    expect(await runReachabilityBridge(makeCtx())).toMatchObject({
+      abort: true, abortReason: "ssrf_blocked", score: null, scoreLabel: null,
+      checks: [{ id: "https_available", status: "error" }],
+    });
     expect(mockHttpGet).toHaveBeenCalledTimes(1);
   });
 });
@@ -178,13 +181,32 @@ describe("robots.txt Sitemap lines handed to Standards", () => {
 });
 
 describe("origin reachability after transient failures", () => {
+  it("does not grade an origin when DNS blocks the GETs after a timed-out HEAD", async () => {
+    mockHttpGet.mockImplementation(async (url, opts) => ({
+      ok: false, error: { kind: opts?.method === "HEAD" ? "timeout" : "ssrf_blocked", message: "Unavailable", url },
+    }));
+    expect(await runReachabilityBridge(makeCtx())).toMatchObject({
+      abort: true, abortReason: "ssrf_blocked", score: null, scoreLabel: null,
+    });
+  });
+
+  it("keeps the origin's HTTPS success when a redirect target is blocked", async () => {
+    mockHttpGet.mockImplementation(async (url, opts) => opts?.method === "HEAD" ? makeSuccess(url) : {
+      ok: false, error: { kind: "ssrf_blocked", message: "Blocked", url: "https://redirect.example/" },
+    });
+    const bridge = await runReachabilityBridge(makeCtx());
+    expect(bridge.abort).toBeUndefined();
+    expect(bridge.checks.slice(0, 3).map(c => c.status)).toEqual(["pass", "error", "error"]);
+    expect(bridge.score).toBe(100);
+  });
+
   it.each(["https", "http"])("aborts when every %s origin probe fails at transport", async scheme => {
     const baseUrl = scheme + "://example.com";
     mockHttpGet.mockImplementation(async (url, opts) =>
       scheme === "http" && opts?.method === "HEAD" ? makeSuccess(url) :
         { ok: false, error: { kind: "timeout", message: "Timed out", url } });
     const result = await runReachabilityBridge({ ...makeCtx(), baseUrl });
-    expect(result).toMatchObject({ abort: true, abortReason: "timeout", score: 0 });
+    expect(result).toMatchObject({ abort: true, abortReason: "timeout", score: null, scoreLabel: null });
   });
 
   it.each(["budget", "challenge", "redirect"] as const)("withholds a transport abort for a %s", async observed => {
@@ -206,7 +228,7 @@ describe("origin reachability after transient failures", () => {
       // The retry adds only a 2-second wait to each probe; classification decides the abort.
       mockHttpGet.mockImplementation((url, opts) => realHttpGet(url, { ...opts, retry: false }));
       expect(await runReachabilityBridge(makeCtx())).toMatchObject({
-        abort: true, abortReason: code === "EPROTO" ? "ssl_error" : "network_error", score: 0,
+        abort: true, abortReason: code === "EPROTO" ? "ssl_error" : "network_error", score: null, scoreLabel: null,
       });
     });
 });

@@ -480,6 +480,10 @@ function compareCheck(bridge: BridgeResult, a: Check | undefined, b: Check | und
 }
 
 function bridgeCoverage(bridge: BridgeResult, path: string | undefined): { state: Coverage; detail: string; target?: string } {
+  // Older reports scored a pre-TLS policy block as a measured HTTPS failure.
+  if (bridge.id === 1 && bridge.abortReason === "ssrf_blocked") {
+    return { state: "unavailable", detail: "Scan blocked by address policy" };
+  }
   if (bridge.status === "not_evaluated") return { state: "not evaluated", detail: "Bridge not evaluated" };
   if (bridge.id === 4) {
     return path ? { state: "schema verified", detail: "OpenAPI schema evaluated at " + path, target: path } :
@@ -527,7 +531,7 @@ export function compareReports(base: ScanResult, head: ScanResult, options: Diff
           : "Rerun both scans with reachable deployments and sufficient request budgets." });
       continue;
     }
-    if (left.status !== "evaluated") continue;
+    if (left.status !== "evaluated" || leftCoverage.state === "unavailable") continue;
     const a = new Map(left.checks.map(c => [c.id, c]));
     const b = new Map(right.checks.map(c => [c.id, c]));
     for (const id of [...new Set([...a.keys(), ...b.keys()])].sort()) {

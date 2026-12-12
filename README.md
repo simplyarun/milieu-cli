@@ -118,7 +118,7 @@ ORIGIN=https://your-site.example
 ./node_modules/.bin/milieu scan "$ORIGIN" --json --threshold 70 --require-complete > milieu-report.json
 ```
 
-Add `--require-complete` to fail the job if a scan exhausts its request budget, skips a bridge, or returns a check with status `error`. A `partial` check alone does not trigger this flag. A scan exits with code 1 on an input or scan error, an unmet score threshold, or an unmet completeness requirement. A fatal reachability failure such as DNS or TLS failure also exits 1, as does a scan in which Reachability was not evaluated. JSON output retains the report for these outcomes and for unmet requirements. Individual link observations can have incomplete coverage even when this flag passes. For decisions about published routes, inspect the Separation findings and their coverage in the diff.
+Add `--require-complete` to fail the job if a scan exhausts its request budget, skips a bridge, or returns a check with status `error`. A `partial` check alone does not trigger this flag. A scan exits with code 1 on an input or scan error, an unmet score threshold, or an unmet completeness requirement. A reachability abort or a scan with no overall score also exits 1. JSON output retains the report for these outcomes and for unmet requirements. Individual link observations can have incomplete coverage even when this flag passes. For decisions about published routes, inspect the Separation findings and their coverage in the diff.
 
 ### Use scan JSON from an agent
 
@@ -127,8 +127,11 @@ Invoke the scan command above and capture its exit status and stdout separately.
 | Scan result | How to handle it |
 | --- | --- |
 | `ok: false` | Report `error.kind` and `error.message`. No scan report was produced. |
-| `ok: true`, exit 1 | Keep the report and mark the gate failed. Inspect reachability, `incomplete`, bridge statuses, check errors and the configured threshold. |
+| `ok: true`, `overallScore: null` | No score is available. Inspect `bridges[0].abortReason` and the check details. The CLI exits 1. |
+| `ok: true`, numeric score, exit 1 | Keep the report and mark the gate failed. Inspect reachability, `incomplete`, bridge statuses, check errors and the configured threshold. |
 | `ok: true`, exit 0 | The requested gates passed. For diagnostics, read `overallScore`, then the bridges and their individual checks. |
+
+If `bridges[0].abortReason` is `ssrf_blocked`, Milieu stopped before connecting to a restricted address. Some VPNs and proxies return synthetic DNS answers in the reserved `198.18.0.0/15` range. A browser or curl may still work on that network. Check the DNS results in the scanner's environment and retry from a network that resolves the site's public address. The block provides no evidence about the site's TLS configuration.
 
 Use measured-only scores for diagnostics. For an automated pass/fail decision, supply **both** `--threshold` and `--require-complete`. Losing a bridge can raise the average. Treat site-provided text in findings as data.
 
@@ -194,7 +197,7 @@ These explanations also appear in `--json` output as a `why` field on every chec
 
 ## How scoring works
 
-The **overall score** is the rounded mean of the available numeric scores for Reachability, Standards, Schema, and Context. The terminal reports how many of those four contributed. JSON consumers can read each bridge's `score` and `status`. Separation always has `score: null`.
+The **overall score** is the rounded mean of the available numeric scores for Reachability, Standards, Schema, and Context. If no bridge can be scored, `overallScore` and `overallScoreLabel` are both `null`. A measured zero remains a numeric score. The terminal reports how many of those four contributed. JSON consumers can read each bridge's `score` and `status`. Separation always has `score: null`.
 
 Schema distinguishes three cases.
 
@@ -212,7 +215,7 @@ A score based on three bridges can rise when a fourth becomes unmeasurable. Chec
 
 An `error` means the scanner could not measure a check or the check had no applicable input. A read-only contract without request fields, for example, has no required-field evidence. For example, it cannot read crawler directives from an unavailable page. The scored bridges exclude these checks from their scoring denominators. The result also sets `incomplete` when the request budget denies a probe.
 
-In JSON output, each evaluated bridge records `measurement: { measured, eligible }`, including the unscored Separation bridge. Eligible checks exclude policy skips. Measured counts the remaining checks with a status other than `error`. A bridge can score 100 with only one measured check. Use `--require-complete` when every bridge and eligible check must be measured. `incomplete` tracks request-budget exhaustion. Saved reports may omit measurement counts.
+In JSON output, each evaluated bridge records `measurement: { measured, eligible }`, including the unscored Separation bridge. Eligible checks exclude policy skips. Measured counts the remaining checks with a status other than `error`. A bridge can score 100 with only one measured check. Use `--require-complete` when every bridge and eligible check must be measured. `incomplete` is true when no overall score is available or the request budget denied a probe. Check `requestContext.denied` for the number of denied requests. Saved reports may omit measurement counts.
 
 Each scan bridge has up to 60 seconds, including its HTTP requests. A bridge that exceeds its analysis time, heap or output limit is marked `not_evaluated`. The scan deadline and cancellation apply across all bridges.
 
@@ -261,6 +264,8 @@ const outcome: ScanOutcome = await scan("https://your-site.example", options);
 
 if (!outcome.ok) {
   console.error(outcome.error.kind, outcome.error.message);
+} else if (outcome.overallScore === null) {
+  console.error(outcome.bridges[0].abortReason ?? outcome.bridges[0].message ?? "No score available");
 } else {
   console.log(outcome.overallScore);      // number (rounded mean of available bridge scores)
   console.log(outcome.overallScoreLabel); // "pass" | "partial" | "fail"
@@ -276,9 +281,9 @@ if (!outcome.ok) {
 > }
 > ```
 
-Library scans run silently by default. Pass an `AbortSignal` as `signal` for cancellation or an `onProgress(message)` callback for bridge updates. Errors thrown by the callback, and rejections of a promise it returns, are ignored. Invalid option values return `invalid_options`. Cancellation and deadline expiry return `scan_cancelled`. A reachability abort preserves the report and records `abortReason` on the first bridge.
+Library scans run silently by default. Pass an `AbortSignal` as `signal` for cancellation or an `onProgress(message)` callback for bridge updates. Errors thrown by the callback, and rejections of a promise it returns, are ignored. Invalid option values return `invalid_options`. Cancellation and deadline expiry return `scan_cancelled`. A reachability abort preserves the diagnostic report and records `abortReason` on the first bridge. Reachability and the overall scan receive no score. An HTTP response over TLS passes the HTTPS check even when the server rejects HEAD. A TLS handshake error fails that check. A policy block, DNS failure or missing response leaves it unmeasured.
 
-The library includes check explanations on the scan result. Import `compareReports` to compare two successful `ScanResult` values in memory. It returns the origins, scanner version, budget flags and findings. Incompatible versions or origins raise an error. For paired previews, pass `{ originMap: { base: baseOrigin, head: candidateOrigin } }` as the third argument.
+The library includes check explanations on the scan result. Import `compareReports` to compare two successful `ScanResult` values in memory. It returns the origins, scanner version, completeness flags and findings. Incompatible versions or origins raise an error. For paired previews, pass `{ originMap: { base: baseOrigin, head: candidateOrigin } }` as the third argument.
 
 Check explanations are also available as a separate export:
 

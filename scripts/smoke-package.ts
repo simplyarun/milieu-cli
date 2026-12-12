@@ -42,7 +42,14 @@ try {
     assert.match(run(exe, ["diff", "--help"]), /--map-origin/);
     // Exercise the packaged scan worker and its transport without opening a socket.
     const blocked = JSON.parse(run(exe, ["scan", "https://127.0.0.1", "--no-registry-lookup", "--json"], 1));
+    assert.equal(blocked.ok, true);
+    assert.equal(blocked.incomplete, true);
+    assert.equal(blocked.overallScore, null);
+    assert.equal(blocked.overallScoreLabel, null);
     assert.equal(blocked.bridges[0].abortReason, "ssrf_blocked");
+    assert.equal(blocked.bridges[0].score, null);
+    assert.equal(blocked.bridges[0].checks[0].status, "error");
+    assert.equal(blocked.requestContext.denied, 0);
     assert.equal(blocked.requestContext.started, 0);
     const report = bin + "-scan.json";
     await writeFile(join(cwd, report), JSON.stringify(blocked));

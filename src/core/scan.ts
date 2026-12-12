@@ -86,8 +86,8 @@ export async function scan(url: string, options: ScanOptions = {}): Promise<Scan
       );
       const overallScore = scoredBridges.length > 0
         ? Math.round(scoredBridges.reduce((sum, b) => sum + b.score, 0) / scoredBridges.length)
-        : 0;
-      const overallScoreLabel = scoreLabel(overallScore);
+        : null;
+      const overallScoreLabel = overallScore === null ? null : scoreLabel(overallScore);
 
       const requestContext = getScanRequestStats()!;
       const result: ScanResult = {
@@ -95,7 +95,7 @@ export async function scan(url: string, options: ScanOptions = {}): Promise<Scan
         version: getVersion(), url, scannedOrigin: baseUrl, timestamp,
         durationMs: Math.round(performance.now() - start),
         overallScore, overallScoreLabel,
-        incomplete: requestContext.denied > 0, requestContext,
+        incomplete: overallScore === null || requestContext.denied > 0, requestContext,
         bridges,
       };
 

@@ -4,6 +4,11 @@ This changelog covers the CLI and scanner. This project adheres to
 [Semantic Versioning](https://semver.org/). Pre-1.0, breaking changes bump the
 minor version.
 
+## 0.6.0
+
+- **JSON and TypeScript change.** When Reachability aborts or no bridge can be scored, `overallScore` and `overallScoreLabel` are now `null` and `incomplete` is true. Check for a null score before applying numeric thresholds. The CLI retains the report and exits 1.
+- A restricted DNS answer leaves HTTPS unmeasured. The terminal explains the policy block, and comparisons treat it as unavailable evidence, including in older reports.
+
 ## 0.5.2
 
 - Simplified the five-bridge scan pipeline. Schema and Context now use the same rule to distinguish a missing OpenAPI document from an unread one.

@@ -94,6 +94,9 @@ export function checkHttpStatus(pageResponse: HttpResponse): Check {
         data: { statusCode, errorKind: kind },
       };
 
+    case "ssrf_blocked":
+      return { id, label, status: "error", detail: message, data: { errorKind: kind } };
+
     case "request_budget_exhausted":
       return {
         id,

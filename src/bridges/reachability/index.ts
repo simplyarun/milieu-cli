@@ -18,12 +18,19 @@ import { checkCoverage, scoreChecks } from "../../core/scoring.js";
  *   2. GET  <baseUrl> (page content for meta robots)
  *   3. GET  <baseUrl>/robots.txt (robots.txt fetch)
  *
- * Aborts on dns/connection_refused/ssl_error from HTTPS check.
+ * An abort preserves diagnostic checks without grading the product.
  */
 export async function runReachabilityBridge(
   ctx: ScanContext,
 ): Promise<BridgeResult<1>> {
   const start = performance.now();
+
+  function aborted(reason: string, checks: Check[]): BridgeResult<1> {
+    return {
+      ...BRIDGES[1], status: "evaluated", score: null, scoreLabel: null, checks,
+      durationMs: Math.round(performance.now() - start), abort: true, abortReason: reason,
+    };
+  }
 
   // 1. HTTPS check (HEAD request)
   const origin = new URL(ctx.baseUrl);
@@ -31,18 +38,9 @@ export async function runReachabilityBridge(
 
   // Abort on fatal HTTPS errors
   // An HTTP-only origin can still be scanned after a failed TLS handshake.
-  if (httpsResult.abort && (origin.protocol === "https:" ||
+  if (httpsResult.abortReason && (origin.protocol === "https:" ||
       httpsResult.abortReason === "ssrf_blocked" || httpsResult.abortReason === "dns")) {
-    return {
-      ...BRIDGES[1],
-      status: "evaluated",
-      score: 0,
-      scoreLabel: "fail",
-      checks: [httpsResult.check],
-      durationMs: Math.round(performance.now() - start),
-      abort: true,
-      abortReason: httpsResult.abortReason,
-    };
+    return aborted(httpsResult.abortReason, [httpsResult.check]);
   }
 
   // 2. Page GET (uses normalized baseUrl)
@@ -105,8 +103,10 @@ export async function runReachabilityBridge(
 
   // On an HTTP scan the separate HTTPS probe cannot prove that the HTTP origin answered.
   const pageFailure = transportFailureAt(pageResponse, ctx.baseUrl);
-  const unreachable = pageFailure && robotsResult.transportFailure &&
-    (origin.protocol === "http:" || httpsResult.transportFailure);
+  if (pageFailure && robotsResult.transportFailure && (origin.protocol === "http:" || httpsResult.transportFailure)) {
+    const reason = robotsResult.transportFailure === "ssrf_blocked" ? "ssrf_blocked" : pageFailure;
+    return aborted(reason, checks);
+  }
 
   // 8. Calculate score
   const { score, scoreLabel } = scoreChecks(checks);
@@ -115,10 +115,9 @@ export async function runReachabilityBridge(
   return {
     ...BRIDGES[1],
     status: "evaluated",
-    score: unreachable ? 0 : score,
-    scoreLabel: unreachable ? "fail" : scoreLabel,
+    score,
+    scoreLabel,
     checks,
-    ...(unreachable && { abort: true, abortReason: pageFailure }),
     ...(measured < eligible && { message: `${measured} of ${eligible} eligible checks measured` }),
     durationMs: Math.round(performance.now() - start),
   };

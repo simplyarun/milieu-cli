@@ -71,6 +71,7 @@ for (const fixture of cases) {
   requests = [];
   const report: ScanResult = await scan(origin, { silent: true });
   assert(report.ok, fixture.id + " scan failed");
+  assert(report.overallScore !== null && report.overallScoreLabel !== null, fixture.id + " scan was unscored");
   const owner = report.bridges.find(b => b.checks.some(c => c.id === sources[fixture.capability].check));
   const check = owner?.checks.find(c => c.id === sources[fixture.capability].check);
   assert(owner && check, "Missing check " + sources[fixture.capability].check);
