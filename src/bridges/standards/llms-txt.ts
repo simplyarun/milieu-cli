@@ -1,5 +1,5 @@
 import { looksLikeHtml } from "../../utils/html.js";
-import { unmeasured } from "./probe-evidence.js";
+import { unmeasured } from "../evidence.js";
 import type { Check, HttpFailure, HttpResponse, HttpSuccess } from "../../core/types.js";
 import { httpGet } from "../../utils/http-client.js";
 

@@ -1,6 +1,6 @@
 import { scoreChecks } from "../../core/scoring.js";
-import type { BridgeResult, Check, ScanContext } from "../../core/types.js";
-import { incompleteHomepage, unmeasured } from "../standards/probe-evidence.js";
+import { BRIDGES, type BridgeResult, type Check, type ScanContext } from "../../core/types.js";
+import { contractEvidence, incompleteHomepage, unmeasured } from "../evidence.js";
 import { checkRateLimitHeaders } from "./rate-limits.js";
 import type { ProbeCache } from "./probe.js";
 import { checkAuthClarity } from "./auth-clarity.js";
@@ -21,8 +21,7 @@ const CHECK_WEIGHTS: Record<string, number> = {
 
 export async function runContextBridge(ctx: ScanContext): Promise<BridgeResult<5>> {
   const start = performance.now();
-  const hasSpec = ctx.shared.openApiDetected === true && ctx.shared.openApiSpec != null;
-  const spec = hasSpec ? ctx.shared.openApiSpec ?? undefined : undefined;
+  const { spec, unread: unreadContract } = contractEvidence(ctx.shared);
   const llmsTxtBody = ctx.shared.llmsTxtBody ?? null;
   const pageBody = ctx.shared.pageBody ?? null;
 
@@ -41,7 +40,6 @@ export async function runContextBridge(ctx: ScanContext): Promise<BridgeResult<5
   const versioningCheck = checkVersioningSignal(spec, rate.headers);
   const contactCheck = checkContactInfo(spec, ctx.shared.securityTxtContact ?? null);
 
-  const unreadContract = !hasSpec && !!(ctx.shared.openApiDiscoveryIncomplete || ctx.shared.openApiDetected);
   const unreadIndex = ctx.shared.rootLlmsResponse && unmeasured(ctx.shared.rootLlmsResponse);
   const evidence = (check: Check, unavailable: boolean): Check => unavailable && check.status === "fail"
     ? { id: check.id, label: check.label, status: "error", detail: "One or more sources for this check could not be fully inspected." }
@@ -56,7 +54,7 @@ export async function runContextBridge(ctx: ScanContext): Promise<BridgeResult<5
   const { score, scoreLabel } = scoreChecks(checks, CHECK_WEIGHTS, 60, 30);
 
   return {
-    id: 5, name: "Context", status: "evaluated", score, scoreLabel, checks,
+    ...BRIDGES[5], status: "evaluated", score, scoreLabel, checks,
     durationMs: Math.round(performance.now() - start),
   };
 }

@@ -1,7 +1,7 @@
 import { effectiveOrigin, MAX_URL_LENGTH, parseReference } from "../../utils/url.js";
 import { mediaType } from "../../utils/http-types.js";
 import { httpGet } from "../../utils/http-client.js";
-import { OVERSIZED, readJson } from "../standards/probe-evidence.js";
+import { OVERSIZED, readJson } from "../../utils/bounded-json.js";
 import type { HttpResponse, ScanContext } from "../../core/types.js";
 import { collectOperations, openApiServerUrl, swaggerBasePath, type ParsedOpenApiSpec } from "../schema/oas-types.js";
 import { operationParameters, resolvePathItem, resolveRequestBody, SchemaWorkBudget, SchemaWorkLimit } from "../schema/schema-sources.js";

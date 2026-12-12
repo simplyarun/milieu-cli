@@ -1,5 +1,7 @@
 # Contributing
 
+See the [architecture review](docs/architecture.md) for bridge dependencies, failure behavior and proposed improvements.
+
 ## Development checks
 
 Install dependencies with `npm ci --engine-strict`. Run `npm run typecheck`, `npm run lint`, `npm run format:check` and `npm test`. The formatter checks the package manifest and TypeScript, ESLint and Vitest configuration. Lint covers source and scripts. The test script builds the CLI before the subprocess tests. Use `npm run test:coverage` for the coverage report.

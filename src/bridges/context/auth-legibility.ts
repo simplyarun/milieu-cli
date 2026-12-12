@@ -1,6 +1,7 @@
 import { parseReference } from "../../utils/url.js";
 import { mediaType } from "../../utils/http-types.js";
-import { OVERSIZED, isRecord, readJson } from "../standards/probe-evidence.js";
+import { OVERSIZED, readJson } from "../../utils/bounded-json.js";
+import { isRecord } from "../../utils/record.js";
 import type { Check, ScanContext } from "../../core/types.js";
 import { CONTEXT_JSON_SIZE, observeProbe, readProbe, type Probe, type ProbeCache } from "./probe.js";
 

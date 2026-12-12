@@ -14,9 +14,44 @@ function skipped<Id extends BridgeId>(id: Id, message?: string): BridgeResult<Id
     scoreLabel: null, checks: [], durationMs: 0, ...(message && { message }) };
 }
 
-async function runBridge<Id extends BridgeId>(id: Id, run: () => Promise<BridgeResult<Id>>): Promise<BridgeResult<Id>> {
-  try { return await run(); }
-  catch (error) { return skipped(id, error instanceof Error ? error.message : "Bridge evaluation failed"); }
+/** Only Reachability and Standards produce evidence for subsequent stages. */
+async function runBridges(ctx: ScanContext): Promise<ScanResult["bridges"]> {
+  const { signal } = ctx.options;
+  function stage(message: string) {
+    signal?.throwIfAborted();
+    // An observer must not decide the outcome, even if it returns a rejected promise.
+    try { Promise.resolve(ctx.options.onProgress?.(message)).catch(() => {}); }
+    catch { /* Ignore synchronous observer failures too. */ }
+  }
+
+  stage("Bridge 1: Reachability");
+  const evaluate = createBridgeRunner(ctx);
+  async function run<Id extends BridgeId>(id: Id): Promise<BridgeResult<Id>> {
+    try { return await evaluate(id); }
+    catch (error) {
+      if (id === 1 && !(error instanceof AnalysisLimitError)) throw error;
+      return skipped(id, error instanceof Error ? error.message : "Bridge evaluation failed");
+    }
+  }
+
+  const first = await run(1);
+  if (first.abort || first.status === "not_evaluated") {
+    const reason = first.status === "not_evaluated" ? "Reachability evidence unavailable" : undefined;
+    return [first, skipped(2, reason), skipped(3, reason), skipped(4, reason), skipped(5, reason)];
+  }
+
+  stage("Bridge 2: Standards");
+  const standards = await run(2);
+  if (standards.status === "not_evaluated") {
+    const reason = "Standards evidence unavailable";
+    return [first, standards, skipped(3, reason), skipped(4, reason), skipped(5, reason)];
+  }
+
+  stage("Bridge 3: Separation");
+  const separation = await run(3);
+  stage("Bridges 4 and 5: Schema and Context");
+  const [schema, context] = await Promise.all([run(4), run(5)]);
+  return [first, standards, separation, schema, context];
 }
 
 export async function scan(url: string, options: ScanOptions = {}): Promise<ScanOutcome> {
@@ -33,47 +68,12 @@ export async function scan(url: string, options: ScanOptions = {}): Promise<Scan
   const deadline = options.deadlineMs === undefined ? undefined : AbortSignal.timeout(options.deadlineMs);
   const signal = deadline && options.signal ? AbortSignal.any([deadline, options.signal]) : deadline ?? options.signal;
   const ctx: ScanContext = { url, domain, baseUrl, options: { ...options, signal }, shared: {} };
-  // An observer must not decide the outcome, and a silent library has no channel to report its failure.
-  const progress = (stage: string) => {
-    try {
-      Promise.resolve(options.onProgress?.(stage)).catch(() => {});
-    } catch {
-      // Ignored, as above.
-    }
-  };
   const cancelled = (): ScanOutcome => ({ ok: false, error: { kind: "scan_cancelled",
     message: deadline?.aborted ? "Scan deadline exceeded" : "Scan cancelled" } });
 
   try {
     return await runWithScanRequestContext(ctx.options, async (): Promise<ScanOutcome> => {
-      if (signal?.aborted) return cancelled();
-      progress("Bridge 1: Reachability");
-      const evaluate = createBridgeRunner(ctx);
-      const first = await evaluate(1).catch((error: unknown) => {
-        if (error instanceof AnalysisLimitError) return skipped(1, error.message);
-        throw error;
-      });
-      const bridges: ScanResult["bridges"] = [first, skipped(2), skipped(3), skipped(4), skipped(5)];
-      if (!first.abort && first.status === "evaluated") {
-        if (signal?.aborted) return cancelled();
-        progress("Bridge 2: Standards");
-        bridges[1] = await runBridge(2, () => evaluate(2));
-        if (bridges[1].status === "evaluated") {
-          if (signal?.aborted) return cancelled();
-          progress("Bridge 3: Separation");
-          bridges[2] = await runBridge(3, () => evaluate(3));
-          if (signal?.aborted) return cancelled();
-          progress("Bridges 4 and 5: Schema and Context");
-          [bridges[3], bridges[4]] = await Promise.all([
-            runBridge(4, () => evaluate(4)), runBridge(5, () => evaluate(5)),
-          ]);
-        } else {
-          for (const id of [3, 4, 5] as const) bridges[id - 1] = skipped(id, "Standards evidence unavailable");
-        }
-      }
-      if (first.status === "not_evaluated") {
-        for (const bridge of bridges.slice(1)) bridge.message = "Reachability evidence unavailable";
-      }
+      const bridges = await runBridges(ctx);
       if (signal?.aborted) return cancelled();
       for (const bridge of bridges) {
         if (bridge.status === "evaluated") bridge.measurement = checkCoverage(bridge.checks);

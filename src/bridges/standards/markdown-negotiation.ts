@@ -1,6 +1,6 @@
 import { isMarkdownMediaType, mediaType } from "../../utils/http-types.js";
 import { looksLikeHtml } from "../../utils/html.js";
-import { unmeasured } from "./probe-evidence.js";
+import { unmeasured } from "../evidence.js";
 import type { Check } from "../../core/types.js";
 import { httpGet } from "../../utils/http-client.js";
 

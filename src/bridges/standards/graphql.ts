@@ -1,4 +1,6 @@
-import { OVERSIZED, authDenied, isRecord, missingControl, readJson, spelledWord, unmeasured } from "./probe-evidence.js";
+import { OVERSIZED, readJson, spelledWord } from "../../utils/bounded-json.js";
+import { authDenied, missingControl, unmeasured } from "../evidence.js";
+import { isRecord } from "../../utils/record.js";
 import type { Check } from "../../core/types.js";
 import { httpGet } from "../../utils/http-client.js";
 import { effectiveOrigin, resolveRedirectUrl, sameSiteOrigin } from "../../utils/url.js";

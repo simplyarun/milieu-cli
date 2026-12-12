@@ -1,4 +1,5 @@
-import type { BridgeResult, Check, ScanContext } from "../../core/types.js";
+import { unmeasured } from "../evidence.js";
+import { BRIDGES, type BridgeResult, type Check, type ScanContext } from "../../core/types.js";
 import { httpGet } from "../../utils/http-client.js";
 import { checkHttps } from "./https-check.js";
 import { checkHttpStatus, transportFailureAt } from "./http-status.js";
@@ -33,8 +34,7 @@ export async function runReachabilityBridge(
   if (httpsResult.abort && (origin.protocol === "https:" ||
       httpsResult.abortReason === "ssrf_blocked" || httpsResult.abortReason === "dns")) {
     return {
-      id: 1,
-      name: "Reachability",
+      ...BRIDGES[1],
       status: "evaluated",
       score: 0,
       scoreLabel: "fail",
@@ -81,7 +81,7 @@ export async function runReachabilityBridge(
   let xRobotsCheck: Check;
 
   if (pageResponse.ok) {
-    const incomplete = pageResponse.bodyIncomplete || pageResponse.status === 206 || pageResponse.headers["content-range"] !== undefined;
+    const incomplete = unmeasured(pageResponse);
     metaRobotsCheck = incomplete
       ? { id: "meta_robots", label: "Meta Robots Tags", status: "error",
         detail: overLimit ? "Homepage " + HTML_LIMIT_DETAIL : "Homepage body could not be fully inspected" }
@@ -113,8 +113,7 @@ export async function runReachabilityBridge(
   const { measured, eligible } = checkCoverage(checks);
 
   return {
-    id: 1,
-    name: "Reachability",
+    ...BRIDGES[1],
     status: "evaluated",
     score: unreachable ? 0 : score,
     scoreLabel: unreachable ? "fail" : scoreLabel,

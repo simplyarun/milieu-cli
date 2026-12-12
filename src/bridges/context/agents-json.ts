@@ -1,5 +1,7 @@
 import { mediaType } from "../../utils/http-types.js";
-import { OVERSIZED, isRecord, readJson, unmeasured } from "../standards/probe-evidence.js";
+import { OVERSIZED, readJson } from "../../utils/bounded-json.js";
+import { isRecord } from "../../utils/record.js";
+import { unmeasured } from "../evidence.js";
 import { looksLikeHtml } from "../../utils/html.js";
 import type { Check } from "../../core/types.js";
 import { httpGet } from "../../utils/http-client.js";

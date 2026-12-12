@@ -1,6 +1,6 @@
 import { parseReference, sameSiteOrigin } from "../../utils/url.js";
 import { gunzipSync } from "node:zlib";
-import { unmeasured } from "./probe-evidence.js";
+import { unmeasured } from "../evidence.js";
 import type { Check, HttpErrorKind } from "../../core/types.js";
 import { httpGetBytes } from "../../utils/http-client.js";
 

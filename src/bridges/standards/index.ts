@@ -1,6 +1,6 @@
 import { scoreChecks } from "../../core/scoring.js";
-import type { BridgeResult, Check, ScanContext } from "../../core/types.js";
-import { incompleteHomepage } from "./probe-evidence.js";
+import { BRIDGES, type BridgeResult, type Check, type ScanContext } from "../../core/types.js";
+import { incompleteHomepage } from "../evidence.js";
 import { checkOpenApi, withRegistry } from "./openapi.js";
 import { checkLlmsTxt, checkLlmsFullTxt } from "./llms-txt.js";
 import { checkMcpEndpoint, MCP_PATH } from "./mcp.js";
@@ -115,5 +115,5 @@ export async function runStandardsBridge(ctx: ScanContext): Promise<BridgeResult
 
   const { score, scoreLabel } = scoreChecks(checks, CHECK_WEIGHTS, 60, 30);
 
-  return { id: 2, name: "Standards", status: "evaluated", score, scoreLabel, checks, durationMs: Math.round(performance.now() - start) };
+  return { ...BRIDGES[2], status: "evaluated", score, scoreLabel, checks, durationMs: Math.round(performance.now() - start) };
 }

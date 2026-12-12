@@ -284,6 +284,33 @@ describe("scan", () => {
     expect(runStandardsBridge).not.toHaveBeenCalled();
   });
 
+  it("stops dependent work when Standards fails", async () => {
+    vi.mocked(runReachabilityBridge).mockResolvedValueOnce(mockBridge1Normal);
+    vi.mocked(runStandardsBridge).mockRejectedValueOnce(new Error("limit"));
+    const stages: string[] = [];
+    const result = await scan("https://example.com", { onProgress: stage => stages.push(stage) });
+    assertOk(result);
+    expect(stages).toEqual(["Bridge 1: Reachability", "Bridge 2: Standards"]);
+    expect(result.overallScore).toBe(85);
+    expect(result.bridges[1].message).toBe("limit");
+    for (const bridge of result.bridges.slice(2)) {
+      expect(bridge).toMatchObject({ status: "not_evaluated", score: null, message: "Standards evidence unavailable" });
+    }
+    expect(runSeparationBridge).not.toHaveBeenCalled();
+    expect(runSchemaBridge).not.toHaveBeenCalled();
+    expect(runContextBridge).not.toHaveBeenCalled();
+  });
+
+  it("continues both contract readers when Separation fails", async () => {
+    vi.mocked(runReachabilityBridge).mockResolvedValueOnce(mockBridge1Normal);
+    vi.mocked(runStandardsBridge).mockResolvedValueOnce(mockBridge2Normal);
+    vi.mocked(runSeparationBridge).mockRejectedValueOnce(new Error("inventory unavailable"));
+    const result = await scan("https://example.com");
+    assertOk(result);
+    expect(result.bridges.map(b => b.score)).toEqual([85, 63, null, 50, 30]);
+    expect(result.bridges[2].message).toBe("inventory unavailable");
+  });
+
   it("preserves completed bridges if one parallel bridge throws", async () => {
     vi.mocked(runReachabilityBridge).mockResolvedValue(mockBridge1Normal);
     vi.mocked(runStandardsBridge).mockResolvedValue(mockBridge2Normal);

@@ -1,7 +1,7 @@
-import type { BridgeResult, Check, ScanContext } from "../../core/types.js";
+import { BRIDGES, type BridgeResult, type Check, type ScanContext } from "../../core/types.js";
 import { HTML_LIMIT_DETAIL } from "../../utils/html.js";
 import { isHtmlMediaType, isMarkdownMediaType, mediaType } from "../../utils/http-types.js";
-import { incompleteHomepage, unmeasured } from "../standards/probe-evidence.js";
+import { incompleteHomepage, unmeasured } from "../evidence.js";
 import { checkApiPresence } from "./api-presence.js";
 import { contractRoutes, linkedDocWasFetched, type DiscoverySource, type DocFetch } from "./published-routes.js";
 import { summarizeSeparation } from "./evidence-summary.js";
@@ -77,8 +77,7 @@ export async function runSeparationBridge(
   ];
 
   return {
-    id: 3,
-    name: "Separation",
+    ...BRIDGES[3],
     status: "evaluated",
     score: null,
     scoreLabel: null,

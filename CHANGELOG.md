@@ -4,6 +4,11 @@ This changelog covers the CLI and scanner. This project adheres to
 [Semantic Versioning](https://semver.org/). Pre-1.0, breaking changes bump the
 minor version.
 
+## 0.5.2
+
+- Simplified the five-bridge scan pipeline. Schema and Context now use the same rule to distinguish a missing OpenAPI document from an unread one.
+- Separated OpenAPI document parsing from discovery. The CLI, public API, scoring rules and report fields are unchanged. Generate both reports with 0.5.2 when comparing deployments.
+
 ## 0.5.1
 
 - Empty robots.txt policies earn partial credit. Schema counts unique operation IDs. Terms links discovered in HTML or llms.txt must belong to the scanned host or a subdomain. An API contract can declare an external Terms URL. Regenerate both reports with 0.5.1 before comparing scores.

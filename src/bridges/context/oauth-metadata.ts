@@ -1,7 +1,7 @@
 import { parseReference } from "../../utils/url.js";
 import { mediaType } from "../../utils/http-types.js";
 import { httpGet } from "../../utils/http-client.js";
-import { readJson } from "../standards/probe-evidence.js";
+import { readJson } from "../../utils/bounded-json.js";
 
 type Verification = "verified" | "external" | "invalid_binding" | "unavailable";
 type LocationField = "resourceMetadata" | "issuer" | "registrationEndpoint" | "deviceAuthorizationEndpoint";

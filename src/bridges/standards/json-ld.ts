@@ -2,7 +2,7 @@ import type { DefaultTreeAdapterTypes } from "parse5";
 import type { Check } from "../../core/types.js";
 import { htmlElements } from "../../utils/html.js";
 import { isRecord } from "../../utils/record.js";
-import { OVERSIZED, readJson } from "./probe-evidence.js";
+import { OVERSIZED, readJson } from "../../utils/bounded-json.js";
 import { parseReference } from "../../utils/url.js";
 
 const MAX_BLOCKS = 32;

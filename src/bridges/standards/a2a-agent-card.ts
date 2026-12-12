@@ -1,5 +1,7 @@
 import { parseReference } from "../../utils/url.js";
-import { OVERSIZED, isRecord, readJson, spelledWord, unmeasured } from "./probe-evidence.js";
+import { OVERSIZED, readJson, spelledWord } from "../../utils/bounded-json.js";
+import { isRecord } from "../../utils/record.js";
+import { unmeasured } from "../evidence.js";
 import type { Check } from "../../core/types.js";
 import { httpGet } from "../../utils/http-client.js";
 
