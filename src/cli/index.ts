@@ -6,6 +6,7 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
+import { redactReportText } from "../core/report-privacy.js";
 import { scan } from "../core/scan.js";
 import { compareReports } from "../core/diff.js";
 import { validateScanOptions } from "../core/scan-options.js";
@@ -19,6 +20,7 @@ import { terminalText } from "../render/terminal-text.js";
 export type { CliErrorKind } from "../core/types.js";
 
 function writeFailure(error: { kind: CliErrorKind; message: string }, jsonMode: boolean): void {
+  error = { ...error, message: redactReportText(error.message) };
   if (jsonMode) {
     process.stdout.write(reportJson({ ok: false, error, version: getVersion() }) + "\n");
   } else {
@@ -119,7 +121,7 @@ export function buildProgram(): Command {
         if (jsonMode) {
           process.stdout.write(reportJson(result, Boolean(opts.pretty)) + "\n");
         } else if (!quiet) {
-          const output = formatScanOutput(result, verbose, explainAll);
+          const output = formatScanOutput(result, verbose, explainAll, url);
           console.log(opts.color === false ? stripVTControlCharacters(output) : output);
         }
 

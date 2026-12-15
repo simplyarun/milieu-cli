@@ -1,3 +1,4 @@
+import { redactReportText } from "../../core/report-privacy.js";
 import type { DefaultTreeAdapterTypes } from "parse5";
 import type { Check } from "../../core/types.js";
 import { htmlElements } from "../../utils/html.js";
@@ -29,7 +30,9 @@ type JsonLdEvidence = {
   oversized?: true;
 };
 
-function diagnosticName(name: string): string {
+function diagnosticName(raw: string): string {
+  // Remove credentials before clipping could separate them from the @ delimiter.
+  const name = redactReportText(raw);
   return name.length <= MAX_NAME_LENGTH ? name : name.slice(0, MAX_NAME_LENGTH - 1) + "…";
 }
 

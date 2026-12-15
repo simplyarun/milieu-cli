@@ -4,6 +4,11 @@ This changelog covers the CLI and scanner. This project adheres to
 [Semantic Versioning](https://semver.org/). Pre-1.0, breaking changes bump the
 minor version.
 
+## Unreleased
+
+- Scan reports now store the normalized origin in `url`. Scan and comparison output filter URL credentials, queries and fragments in evidence and diagnostic text. Previously saved files remain unchanged.
+- Added a pre-commit privacy check and a release check for the repository and deployment rules.
+
 ## 0.6.0
 
 - **JSON and TypeScript change.** When Reachability aborts or no bridge can be scored, `overallScore` and `overallScoreLabel` are now `null` and `incomplete` is true. Check for a null score before applying numeric thresholds. The CLI retains the report and exits 1.

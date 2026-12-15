@@ -236,7 +236,7 @@ describe("scan", () => {
   });
 
   it("returns a scan_failed outcome (never throws) when a bridge rejects", async () => {
-    const testError = new Error("connection refused");
+    const testError = new Error("connection refused at https://person:secret@example.com/path?token=secret");
     vi.mocked(runReachabilityBridge).mockRejectedValue(testError);
 
     const outcome = await scan("https://example.com");
@@ -244,7 +244,7 @@ describe("scan", () => {
     expect(outcome.ok).toBe(false);
     if (!outcome.ok) {
       expect(outcome.error.kind).toBe("scan_failed");
-      expect(outcome.error.message).toContain("connection refused");
+      expect(outcome.error.message).toBe("connection refused at https://example.com/path");
     }
   });
 

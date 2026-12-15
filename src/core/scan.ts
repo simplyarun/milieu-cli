@@ -1,3 +1,4 @@
+import { redactReport, redactReportText } from "./report-privacy.js";
 import { checkCoverage, scoreLabel } from "./scoring.js";
 import { BRIDGES } from "./types.js";
 import type { ScanResult, ScanOutcome, ScanContext, ScanOptions, BridgeId, BridgeResult } from "./types.js";
@@ -67,7 +68,7 @@ export async function scan(url: string, options: ScanOptions = {}): Promise<Scan
 
   const deadline = options.deadlineMs === undefined ? undefined : AbortSignal.timeout(options.deadlineMs);
   const signal = deadline && options.signal ? AbortSignal.any([deadline, options.signal]) : deadline ?? options.signal;
-  const ctx: ScanContext = { url, domain, baseUrl, options: { ...options, signal }, shared: {} };
+  const ctx: ScanContext = { url: baseUrl, domain, baseUrl, options: { ...options, signal }, shared: {} };
   const cancelled = (): ScanOutcome => ({ ok: false, error: { kind: "scan_cancelled",
     message: deadline?.aborted ? "Scan deadline exceeded" : "Scan cancelled" } });
 
@@ -92,20 +93,20 @@ export async function scan(url: string, options: ScanOptions = {}): Promise<Scan
       const requestContext = getScanRequestStats()!;
       const result: ScanResult = {
         ok: true,
-        version: getVersion(), url, scannedOrigin: baseUrl, timestamp,
+        version: getVersion(), url: baseUrl, scannedOrigin: baseUrl, timestamp,
         durationMs: Math.round(performance.now() - start),
         overallScore, overallScoreLabel,
         incomplete: overallScore === null || requestContext.denied > 0, requestContext,
         bridges,
       };
 
-      return result;
+      return redactReport(result);
     });
   } catch (err) {
     // Bridges are built on a never-throwing HTTP client, so this is a
     // defensive backstop: surface it as a failure outcome, never a throw.
     if (signal?.aborted) return cancelled();
     const message = err instanceof Error ? err.message : String(err);
-    return { ok: false, error: { kind: "scan_failed", message } };
+    return { ok: false, error: { kind: "scan_failed", message: redactReportText(message) } };
   }
 }

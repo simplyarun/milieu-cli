@@ -1,3 +1,4 @@
+import { redactReportText } from "../../core/report-privacy.js";
 import { looksLikeHtml } from "../../utils/html.js";
 import { unmeasured } from "../evidence.js";
 import type { Check, HttpFailure, HttpResponse, HttpSuccess } from "../../core/types.js";
@@ -79,7 +80,8 @@ export function gradeLlmsIndex(result: HttpResponse): LlmsTxtResult {
   const text = result.body.trimStart();
   const newline = text.indexOf("\n");
   const heading = (newline === -1 ? text : text.slice(0, newline)).trimEnd();
-  const firstLine = heading.length > 512 ? heading.slice(0, 511) + "…" : heading;
+  const visible = redactReportText(heading);
+  const firstLine = visible.length > 512 ? visible.slice(0, 511) + "…" : visible;
 
   if (/^#\s+\S/.test(heading)) {
     const quality = analyzeLlmsContent(result.body);

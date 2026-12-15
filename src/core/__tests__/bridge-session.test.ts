@@ -24,6 +24,7 @@ vi.mock("undici", async (importOriginal) => {
   };
 });
 
+import { formatScanOutput } from "../../render/format-scan.js";
 import { scan } from "../scan.js";
 import { createBridgeRunner, probeReply } from "../bridge-session.js";
 import { runWithScanRequestContext } from "../../utils/http-client.js";
@@ -93,6 +94,37 @@ describe("bridge probes", () => {
     vi.clearAllMocks();
     limits.bridgeMs = 60_000;
   });
+
+  it("uses full discovery URLs but keeps private URL components out of reports", async () => {
+    const sitemap = ORIGIN + "/map.xml?signature=private-map";
+    const fetched = serve({
+      "/": () => new Response("", { status: 302, headers: { location: "/landing?ticket=private-redirect" } }),
+      "/landing": () => new Response('<html><body><a href="https://private-user:private-pass@example.com/terms?ref=private-terms">Terms</a></body></html>',
+        { headers: { "content-type": "text/html", "x-robots-tag": "other /tag?key=private-header" } }),
+      "/robots.txt": robots(`Disallow: /hidden?key=private-rule\nSitemap: ${sitemap}\n`),
+      "/map.xml": () => new Response(`<urlset><url><loc>${ORIGIN}/api/v2/items?key=private-item</loc></url></urlset>`),
+      "/llms.txt": () => new Response("# Read /docs#private-section\n"),
+      "/.well-known/security.txt": () => new Response("Contact: mailto:security@example.com?subject=private-subject\nExpires: 2099-01-01T00:00:00Z\n"),
+    });
+    const result = await scan("EXAMPLE.com/private-input?token=private-query#private-fragment", { registryLookup: false });
+    assertOk(result);
+    expect(fetched).toContain(sitemap);
+    expect(fetched).toContain(ORIGIN + "/landing?ticket=private-redirect");
+    expect(fetched.join(" ")).not.toContain("private-input");
+    expect(result).toMatchObject({ url: ORIGIN, scannedOrigin: ORIGIN });
+    const checks = result.bridges.flatMap(bridge => bridge.checks);
+    const data = (id: string) => checks.find(c => c.id === id)?.data;
+    expect(data("http_status")).toMatchObject({ finalUrl: ORIGIN + "/landing" });
+    expect(data("robots_txt")).toMatchObject({ sitemaps: [ORIGIN + "/map.xml"] });
+    expect(data("sitemap")).toMatchObject({ apiRelevantUrls: [ORIGIN + "/api/v2/items"] });
+    expect(data("context_tos_url")).toMatchObject({ url: ORIGIN + "/terms" });
+    expect(data("context_contact_info")).toMatchObject({ email: "security@example.com" });
+    expect(data("llms_txt")).toMatchObject({ firstLine: "# Read /docs" });
+    expect(JSON.stringify(result)).not.toMatch(/private-|[?](signature|key|ticket)=/);
+    const verbose = formatScanOutput(result, true, true);
+    expect(verbose).not.toContain("private-");
+    expect(verbose).toContain("disallow /hidden [path clipped]");
+  }, 30_000);
 
   it("scans a site that names a URL too long to request as it scans the site without it", async () => {
     const fetched = serve({ "/robots.txt": robots(`Sitemap: ${ORIGIN}/${"s".repeat(40_000)}\n`) });

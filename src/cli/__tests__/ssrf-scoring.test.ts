@@ -44,6 +44,19 @@ describe("built CLI with a restricted DNS answer", () => {
     for (const bridge of report.bridges.slice(1)) expect(bridge.status).toBe("not_evaluated");
   });
 
+  it("prints the scan origin without the ignored input path, query or fragment", () => {
+    const target = "https://https.example/private-path?key=private-value#private-anchor";
+    const json = scan(target, "--json", "--pretty");
+    expect(JSON.parse(json.stdout).url).toBe("https://https.example");
+    const terminal = scan(target, "--verbose", "--no-color");
+    expect(terminal.stdout).toContain("Scanned origin: https://https.example");
+    const invalid = scan("staging:8443/private-path?key=private-value", "--json");
+    expect(JSON.parse(invalid.stdout).error.message).toContain("https://staging:8443");
+    for (const { stdout, stderr } of [json, terminal, invalid]) {
+      expect(stdout + stderr).not.toContain("private-");
+    }
+  }, 30_000);
+
   it("explains the block without a failing score or request budget warning", () => {
     const { stdout, stderr } = scan("https://https.example", "--no-color");
     expect(stdout + stderr).toContain("Scan blocked");

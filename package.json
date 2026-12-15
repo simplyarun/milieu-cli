@@ -29,7 +29,8 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.scripts.json",
     "prepack": "npm run build",
     "pretest": "npm run build",
-    "lint": "eslint src scripts vitest.config.ts",
+    "lint": "npm run check:privacy && eslint src scripts vitest.config.ts",
+    "check:privacy": "node scripts/check-privacy.ts",
     "format": "prettier --write package.json tsconfig*.json eslint.config.mjs vitest.config.ts",
     "format:check": "prettier --check package.json tsconfig*.json eslint.config.mjs vitest.config.ts",
     "test:coverage": "npm run build && vitest run --coverage"

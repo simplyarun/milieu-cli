@@ -128,7 +128,7 @@ export interface SharedState {
 
 /** Context shared across bridge checks during a single scan */
 export interface ScanContext {
-  /** The original URL provided by the user */
+  /** The normalized origin used by all bridges */
   url: string;
   /** Normalized domain extracted from URL (e.g., "example.com") */
   domain: string;
@@ -159,7 +159,7 @@ export interface ScanResult {
   ok: true;
   /** Scanner package version. Comparing saved reports requires identical versions. */
   version: string;
-  /** The URL that was scanned */
+  /** The normalized scan origin. Older saved reports can contain the original input here. */
   url: string;
   /** Normalized origin actually scanned; paths and query strings are not scoped */
   scannedOrigin: string;

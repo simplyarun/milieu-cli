@@ -164,7 +164,7 @@ export function normalizeUrl(input: string): NormalizeUrlResult {
     if (typeof suggested === "string") return { ok: false, error: generic };
     // The hint would only lead to the form that is refused for its length.
     if (suggested.href.length > MAX_URL_LENGTH) return tooLong;
-    return { ok: false, error: `${generic.slice(0, -1)}; include the scheme for a host name without a dot, as in https://${trimmed}.` };
+    return { ok: false, error: `${generic.slice(0, -1)}; include the scheme for a host name without a dot, as in ${suggested.origin}.` };
   }
 }
 

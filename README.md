@@ -120,6 +120,14 @@ ORIGIN=https://your-site.example
 
 Add `--require-complete` to fail the job if a scan exhausts its request budget, skips a bridge, or returns a check with status `error`. A `partial` check alone does not trigger this flag. A scan exits with code 1 on an input or scan error, an unmet score threshold, or an unmet completeness requirement. A reachability abort or a scan with no overall score also exits 1. JSON output retains the report for these outcomes and for unmet requirements. Individual link observations can have incomplete coverage even when this flag passes. For decisions about published routes, inspect the Separation findings and their coverage in the diff.
 
+### Report privacy
+
+Pass a public origin such as `https://example.com`. Paths and query strings do not narrow a scan. Shell history and CI logs can record command arguments before Milieu runs.
+
+In new reports, both `url` and `scannedOrigin` contain only the normalized origin. For example, scanning `https://example.com/team?preview=demo#section` records `https://example.com`. The CLI and `scan()` remove URL credentials, query strings and fragments from reported evidence. A discovered URL can still need its query for an HTTP request. Redaction happens independently of those requests.
+
+Review reports before sharing. Discovered hostnames and paths, contact details and text supplied by the site can still be sensitive. Regenerate older reports and replace saved artifacts if they contain private links. Revoke exposed access tokens.
+
 ### Use scan JSON from an agent
 
 Invoke the scan command above and capture its exit status and stdout separately. Read the JSON on exit 0 **and** exit 1.
@@ -139,7 +147,7 @@ In scan or diff error JSON, `error.kind` identifies the failure. An invalid scan
 
 ## Compare two releases
 
-Save a scan from each revision using the same Milieu version. The comparison reads the saved reports locally and makes no network requests. Terminal and JSON output can include original URLs, private endpoint paths and site-supplied text. Use `--markdown` for a shareable summary with known check names and structured observations. Review any origins and resource names shown before sharing. Large Markdown summaries report the number of omitted findings.
+Save a scan from each revision using the same Milieu version. The comparison reads the saved reports locally and makes no network requests. Comparison output filters URLs in findings from older reports. Loading an old report leaves the original file unchanged. Terminal and JSON output can still include endpoint paths and site-supplied text. Use `--markdown` for a shareable summary with known check names and structured observations. Review any origins and resource names shown before sharing. Large Markdown summaries report the number of omitted findings.
 
 For a before-and-after check, run the first command before deploying your change. Run the remaining commands after deploying it to the same origin. Keep the same installed CLI and scan options.
 
@@ -175,7 +183,7 @@ A valid comparison is advisory and exits with code 0, including when it reports 
 
 | Flag | Description | Default |
 |------|-------------|---------|
-| `--json` | Output raw JSON to stdout | off |
+| `--json` | Output the scan report as JSON to stdout | off |
 | `--pretty` | Pretty-print JSON (use with --json) | off |
 | `--verbose` | Show individual check details with explanations | off |
 | `--explain-all` | Show explanations on all checks, not just failures (use with --verbose) | off |

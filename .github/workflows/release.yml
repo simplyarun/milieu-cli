@@ -38,6 +38,10 @@ jobs:
         with:
           node-version: '24.x'
           package-manager-cache: false
+      - name: Require main protections and approval rules for npm-publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/configure-protections.ts
       - name: Match the requested version to this commit
         env:
           REQUESTED_VERSION: ${{ inputs.version }}

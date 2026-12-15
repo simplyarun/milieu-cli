@@ -465,6 +465,17 @@ describe("offline scan report comparison", () => {
     expect(compareReports(base, other, options).findings.filter(f => f.capabilityId)).toMatchObject([{ kind: "inconclusive" }]);
   });
 
+  it("redacts embedded URLs in older findings after comparing the original evidence", () => {
+    const legacy = { ...check("http_status", "pass"), detail: "GET https://user:private-pass@api.example.com/a?key=private-key" };
+    const base = report([1, legacy], [3, docs([site + "/docs?private-id"], [])]);
+    const head = report([1, { ...check("http_status", "fail"), detail: "See /help#private-note" }], [3, docs([], [])]);
+    const diff = compareReports(base, head);
+    expect(diff.findings[0]).toMatchObject({ before: "pass (GET https://api.example.com/a)", after: "fail (See /help)" });
+    expect(diff.findings[1].kind).toBe("inconclusive");
+    expect(JSON.stringify(diff)).not.toContain("private-");
+    expect(legacy.detail).toContain("private-key");
+  });
+
   it("never exposes credentials or query values from malformed route evidence", () => {
     const base = routeReport([[site + "/docs", site + "/openapi.json"]]);
     for (const url of [site + "/docs?token=SENSITIVE", "https://user:SENSITIVE@api.example.com", "file:///SENSITIVE"]) {

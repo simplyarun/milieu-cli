@@ -29,14 +29,15 @@ export function formatScanOutput(
   result: ScanResult,
   verbose: boolean,
   explainAll = false,
+  inputUrl = result.url,
 ): string {
   const lines: string[] = [];
 
   // Header
-  const domain = result.url.trim().replace(/^https?:\/\//i, "").replace(/\/$/, "");
+  const domain = new URL(result.scannedOrigin).host;
   lines.push(bold(`Milieu Scan: ${terminalText(domain)}`));
   lines.push(dim(`Scanned: ${formatTimestamp(result.timestamp)}`));
-  const normalized = normalizeUrl(result.url);
+  const normalized = normalizeUrl(inputUrl);
   const target = normalized.ok ? new URL(normalized.href) : null;
   if (target && (target.pathname !== "/" || target.search)) {
     lines.push(dim(`Scanned origin: ${terminalText(result.scannedOrigin)} (paths and query strings do not narrow the scan)`));

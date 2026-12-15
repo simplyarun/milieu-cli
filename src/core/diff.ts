@@ -1,3 +1,4 @@
+import { redactReport, redactReportText } from "./report-privacy.js";
 import { isRecord } from "../utils/record.js";
 import { sameSiteOrigin } from "../utils/url.js";
 import { parseScanReport, reportOrigin } from "./validate-report.js";
@@ -80,7 +81,7 @@ function strings(value: unknown): string[] | undefined {
 
 function describe(check?: Check): string {
   if (!check) return "Check not reported";
-  return check.detail ? `${check.status} (${check.detail})` : check.status;
+  return check.detail ? `${check.status} (${redactReportText(check.detail)})` : check.status;
 }
 
 const authSignals = new Map([
@@ -558,6 +559,6 @@ export function compareReports(base: ScanResult, head: ScanResult, options: Diff
     const after = head.requestContext?.[setting] ?? null;
     return before === after ? [] : [{ setting, before, after }];
   });
-  return { version: base.version, baseOrigin, headOrigin, baseIncomplete: base.incomplete, headIncomplete: head.incomplete,
-    findings, ...(settingsChanges.length && { settingsChanges }) };
+  return redactReport({ version: base.version, baseOrigin, headOrigin, baseIncomplete: base.incomplete, headIncomplete: head.incomplete,
+    findings, ...(settingsChanges.length && { settingsChanges }) });
 }

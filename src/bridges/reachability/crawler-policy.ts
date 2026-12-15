@@ -1,3 +1,4 @@
+import { redactReportText } from "../../core/report-privacy.js";
 // AI crawler policy evaluation from parsed robots.txt data
 
 import type { Check } from "../../core/types.js";
@@ -107,8 +108,11 @@ function agentDeclarations(parsed: RobotsTxtResult, [token, purpose]: typeof PUR
   const groups = matchingGroups(parsed, key);
   const matchedToken = !groups.length ? null : groups[0].userAgents.includes(key) ? token : "*";
   const declarations = groups.flatMap(group => group.rules).filter(rule => rule.path !== "");
-  const rules = declarations.slice(0, 8).map(({type, path}) =>
-    ({ type, path: path.slice(0, 256), ...(path.length > 256 && { clipped: true }) }));
+  const rules = declarations.slice(0, 8).map(({ type, path }) => {
+    const visible = redactReportText(path).slice(0, 256);
+    // A query-specific rule must not be displayed as an unrestricted path match.
+    return { type, path: visible, ...(visible !== path && { clipped: true }) };
+  });
   return { token, purpose, matchedToken, ruleCount: declarations.length, rules };
 }
 

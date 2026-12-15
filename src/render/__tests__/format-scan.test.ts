@@ -132,7 +132,8 @@ describe("formatScanOutput", () => {
     const output = formatScanOutput(result, true);
     expect(output).not.toContain("\r");
     expect(output).not.toContain("\u009b");
-    expect(output.split("\n")[0]).toContain("first second");
+    expect(output.split("\n")[0]).not.toContain("first");
+    expect(output).toContain("first  second");
   });
 
   it("shows skipped bridges without a score or signal count", () => {
