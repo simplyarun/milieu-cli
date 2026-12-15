@@ -5,10 +5,15 @@ import { AI_CRAWLERS } from "./crawler-policy.js";
 const AGENTS = new Set(["*", "robots", "googlebot", "bingbot", ...AI_CRAWLERS.map(c => c.userAgent)]);
 const PARTIAL = new Set(["nofollow", "noarchive", "nosnippet", "noai", "noimageai"]);
 const PARAMETERIZED = new Set(["max-snippet", "max-image-preview", "max-video-preview", "unavailable_after"]);
-type Directives = Map<string, Set<string>>;
+const URL_MARKERS = /[?#@]/;
+type Directives = Map<string, { tokens: Set<string>; sample: Set<string> }>;
+const restrictive = (token: string) => token === "noindex" || PARTIAL.has(token);
 
 function collect(groups: Directives, value: string, agent: string, header: boolean): void {
   let scope = agent;
+  // Commas and spaces can split credentials or query values across tokens. Score
+  // the original field, but only sample known restrictions from such a field.
+  const mayContainUrlParts = URL_MARKERS.test(value);
   // A weekday and calendar date in unavailable_after can be separated by a comma.
   for (const part of value.toLowerCase().split(/,(?![ \t]*\d{1,2}[ \t]+[a-z]{3}\b)/i)) {
     let directive = part.trim();
@@ -19,18 +24,24 @@ function collect(groups: Directives, value: string, agent: string, header: boole
     }
     if (!directive || !AGENTS.has(scope)) continue;
     const key = scope === "robots" ? "*" : scope;
-    const set = groups.get(key) ?? new Set<string>();
-    groups.set(key, set);
+    const group = groups.get(key) ?? { tokens: new Set<string>(), sample: new Set<string>() };
+    groups.set(key, group);
+    const add = (token: string) => {
+      group.tokens.add(token);
+      if (group.sample.size < 32 && token.length <= 256 && (!mayContainUrlParts || restrictive(token))) {
+        group.sample.add(token);
+      }
+    };
     if (PARAMETERIZED.has(directive.split(":", 1)[0].trim())) {
-      set.add(directive);
+      add(directive);
       continue;
     }
     for (const [token] of directive.matchAll(/\S+/g)) {
       if (token === "none") {
-        set.add("noindex");
-        set.add("nofollow");
+        add("noindex");
+        add("nofollow");
       } else {
-        set.add(token);
+        add(token);
       }
     }
   }
@@ -38,29 +49,22 @@ function collect(groups: Directives, value: string, agent: string, header: boole
 
 function evaluate(groups: Directives) {
   const global = groups.get("*");
-  let status: CheckStatus = global?.has("noindex") ? "fail" : "pass";
+  let status: CheckStatus = global?.tokens.has("noindex") ? "fail" : "pass";
   const restrictions: string[] = [];
-  for (const [agent, values] of groups) {
-    for (const value of values) {
-      if (value !== "noindex" && !PARTIAL.has(value)) continue;
+  for (const [agent, { tokens }] of groups) {
+    for (const value of tokens) {
+      if (!restrictive(value)) continue;
       if (status === "pass") status = "partial";
       restrictions.push(agent === "*" ? value : agent + ": " + value);
     }
   }
-  // Status uses every token; the report keeps the first 32 of each scope, leaving out over-long tokens.
-  const sample = (values: Set<string>) => {
-    const kept: string[] = [];
-    for (const value of values) {
-      if (kept.length === 32) break;
-      if (value.length <= 256) kept.push(value);
-    }
-    return kept;
-  };
-  const directives = sample(global ?? new Set());
-  const scoped = [...groups].filter(([agent]) => agent !== "*").map(([agent, values]) => ({ agent, total: values.size, kept: sample(values) }));
+  const directives = global ? [...global.sample] : [];
+  const directivesTotal = global?.tokens.size ?? 0;
+  const scoped = [...groups].filter(([agent]) => agent !== "*").map(([agent, { tokens, sample }]) =>
+    ({ agent, total: tokens.size, kept: [...sample] }));
   return { status, restrictions, data: {
-    directives, directivesTotal: global?.size ?? 0,
-    ...(directives.length < (global?.size ?? 0) && { directivesTruncated: true }),
+    directives, directivesTotal,
+    ...(directives.length < directivesTotal && { directivesTruncated: true }),
     ...(scoped.length && {
       scopedDirectives: Object.fromEntries(scoped.map(scope => [scope.agent, scope.kept])),
       scopedDirectivesTotal: Object.fromEntries(scoped.map(scope => [scope.agent, scope.total])),
@@ -92,5 +96,7 @@ export function checkXRobotsTag(headers: Record<string, string>): Check {
   const detail = !raw ? "No X-Robots-Tag header" :
     status === "pass" ? "X-Robots-Tag header present with no restrictive directives" :
       `X-Robots-Tag contains restrictive directives: ${restrictions.join(", ")}`;
-  return { id: "x_robots_tag", label: "X-Robots-Tag Header", status, detail, data: { ...data, raw } };
+  // A shortened header can invent a directive, e.g. "noindex?..." would become "noindex".
+  const header = URL_MARKERS.test(raw) ? { raw: null, rawOmitted: true } : { raw };
+  return { id: "x_robots_tag", label: "X-Robots-Tag Header", status, detail, data: { ...data, ...header } };
 }

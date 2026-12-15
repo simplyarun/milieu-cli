@@ -465,6 +465,16 @@ describe("offline scan report comparison", () => {
     expect(compareReports(base, other, options).findings.filter(f => f.capabilityId)).toMatchObject([{ kind: "inconclusive" }]);
   });
 
+  it("never turns a redacted identifier into a known check or a scanner version", () => {
+    const base = report([1, check("http_status?private", "pass")]);
+    const head = report([1, check("http_status?private", "fail")]);
+    base.version = head.version = "1.2.3?private";
+    const diff = compareReports(base, head);
+    expect(diff.version).toBe("redacted");
+    expect(diff.findings[0].checkId).toBe("redacted");
+    expect(JSON.stringify(diff)).not.toContain("private");
+  });
+
   it("redacts embedded URLs in older findings after comparing the original evidence", () => {
     const legacy = { ...check("http_status", "pass"), detail: "GET https://user:private-pass@api.example.com/a?key=private-key" };
     const base = report([1, legacy], [3, docs([site + "/docs?private-id"], [])]);

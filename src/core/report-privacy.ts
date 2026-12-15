@@ -7,21 +7,22 @@ import type { ScanResult } from "./types.js";
  * the first delimiter instead of guessing where a secret ends. Preserve a
  * leading Markdown heading marker from llms.txt.
  */
-export function redactReportText(text: string): string {
-  const start = /^#+\s/.exec(text)?.[0].length ?? 0;
+export function redactReportText(text: string, field?: string): string {
+  const start = field === "firstLine" ? /^#+\s/.exec(text)?.[0].length ?? 0 : 0;
   const end = text.slice(start).search(/[?#]/);
   const visible = end < 0 ? text : text.slice(0, start + end);
   if (!visible.includes("@")) return visible;
-  // Drop userinfo through the last @ in each authority. Handle scheme-relative
-  // and backslash forms as well. Keep ordinary emails and scoped package paths.
-  return visible.replace(/(https?:[\\/]*|[\\/]{2,})([^\\/]*)/gi, (match, prefix: string, rest: string) => {
+  // A second // inside a path does not introduce a new authority. Avoid
+  // changing scoped package names and versioned paths that contain @.
+  return visible.replace(/(?<![\w.%/\\-])(https?:[\\/]*|[\\/]{2,})([^\\/]*)/gi, (match, prefix: string, rest: string, offset: number) => {
     const at = rest.lastIndexOf("@");
     if (at < 0) return match;
-    // A raw password can contain whitespace. If the first word looks like
-    // a host followed by prose, leave any later contact email alone.
+    // Text can contain a bare host followed by a separate contact email.
+    // Neither raw usernames nor passwords necessarily end at whitespace.
     const space = rest.search(/\s/);
-    if (space >= 0 && space < at && !rest.slice(0, space).includes(":")) {
-      return prefix + rest.slice(rest.lastIndexOf("@", space) + 1);
+    if (offset > 0 && space > 0 && space < at && !rest.slice(space, at).includes(":") &&
+        /^(?:[\w.-]+\.[\w-]+|localhost|\[[\da-f:]+\])(?::\d+)?$/i.test(rest.slice(0, space))) {
+      return match;
     }
     return prefix + rest.slice(at + 1);
   });
@@ -33,11 +34,16 @@ export function redactReportText(text: string): string {
  * scoring, or checking the identities of resources in historical reports.
  */
 export function redactReport<T extends ScanResult | ReportDiff>(report: T): T {
-  function visit(value: unknown): unknown {
-    if (typeof value === "string") return redactReportText(value);
-    if (Array.isArray(value)) return value.map(visit);
+  function visit(value: unknown, field?: string): unknown {
+    if (typeof value === "string") {
+      const visible = redactReportText(value, field);
+      // A shortened identifier from a legacy file must not become a known
+      // check or a trusted-looking version in the Markdown renderer.
+      return visible !== value && (field === "checkId" || field === "version") ? "redacted" : visible;
+    }
+    if (Array.isArray(value)) return value.map(item => visit(item));
     if (!value || typeof value !== "object") return value;
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, visit(item)]));
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, visit(item, key)]));
   }
   return visit(report) as T;
 }

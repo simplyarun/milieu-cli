@@ -176,6 +176,41 @@ it("keeps the date comma inside unavailable_after", () => {
   });
 });
 
+it.each([
+  ["https://private-user:private-a,private-b@example.com/docs", 2],
+  ["https://private-user:private-a private-b@example.com/docs", 2],
+  ["/docs?token=private-a,private-b private-c", 3],
+  ["/docs#private-a,private-b", 2],
+] as const)("keeps split URL parts out of robots samples for %s", (reference, pieces) => {
+  const content = `nofollow ${reference}, noindex`;
+  const meta = checkMetaRobots(`<meta name="robots" content="${content}">`);
+  const header = checkXRobotsTag({ "x-robots-tag": content });
+  for (const check of [meta, header]) {
+    expect(check.status).toBe("fail");
+    expect(check.data).toMatchObject({
+      directives: ["nofollow", "noindex"], directivesTotal: pieces + 2, directivesTruncated: true,
+    });
+    expect(JSON.stringify(check)).not.toContain("private-");
+  }
+});
+
+it("scores original scoped tokens and keeps clean meta tags independently", () => {
+  const content = "noindex?token=private-a,private-b, noarchive";
+  const meta = checkMetaRobots(`<meta name="gptbot" content="${content}"><meta name="robots" content="index, follow">`);
+  const header = checkXRobotsTag({ "x-robots-tag": "gptbot: " + content });
+  for (const check of [meta, header]) {
+    expect(check.status).toBe("partial");
+    expect(check.detail).toContain("gptbot: noarchive");
+    expect(check.data).toMatchObject({
+      scopedDirectives: { gptbot: ["noarchive"] }, scopedDirectivesTotal: { gptbot: 3 }, scopedDirectivesTruncated: true,
+    });
+    expect(JSON.stringify(check)).not.toContain("private-");
+  }
+  expect(meta.data?.directives).toEqual(["index", "follow"]);
+  expect(meta.data).not.toHaveProperty("directivesTruncated");
+  expect(header.data).toMatchObject({ raw: null, rawOmitted: true });
+});
+
 it.each(["noai", "noimageai", "nosnippet"])("recognizes the %s directive in both representations", value => {
   expect(checkMetaRobots('<meta name=robots content=' + value + '>').status).toBe("partial");
   expect(checkXRobotsTag({ "x-robots-tag": value }).status).toBe("partial");

@@ -80,7 +80,7 @@ export function gradeLlmsIndex(result: HttpResponse): LlmsTxtResult {
   const text = result.body.trimStart();
   const newline = text.indexOf("\n");
   const heading = (newline === -1 ? text : text.slice(0, newline)).trimEnd();
-  const visible = redactReportText(heading);
+  const visible = redactReportText(heading, "firstLine");
   const firstLine = visible.length > 512 ? visible.slice(0, 511) + "…" : visible;
 
   if (/^#\s+\S/.test(heading)) {

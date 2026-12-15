@@ -10,7 +10,14 @@ describe("URL privacy in report evidence", () => {
     ["HTTPS:///user:pass@site.example/path", "HTTPS:///site.example/path"],
     ["See //user:pass@site.example:8080/page#part", "See //site.example:8080/page"],
     ["Contact: mailto:team@site.example?subject=one two", "Contact: mailto:team@site.example"],
-    ["# Guide /v1/items?redirect=https://user:pass@site.example", "# Guide /v1/items"],
+    ["# private-fragment", ""],
+    ["https://First Last:secret@site.example/contact", "https://site.example/contact"],
+    ["Contact: https://First Last:secret@site.example/contact", "Contact: https://site.example/contact"],
+    ["https://team.name member@site.example/page", "https://site.example/page"],
+    ["https://team member@site.example/page", "https://site.example/page"],
+    ["https://site.example/org//project@1.0/file", "https://site.example/org//project@1.0/file"],
+    ["/org//project@1.0/file", "/org//project@1.0/file"],
+    ["Contact: https://site.example:8080 or team@site.example", "Contact: https://site.example:8080 or team@site.example"],
     ["terms?session=one", "terms"],
     ["?session=one", ""],
     ["#fragment", ""],
@@ -18,6 +25,10 @@ describe("URL privacy in report evidence", () => {
     ["https://www.npmjs.com/package/@scope/name", "https://www.npmjs.com/package/@scope/name"],
   ])("filters %s", (input, expected) => {
     expect(redactReportText(input)).toBe(expected);
+  });
+
+  it("retains only a Markdown heading marker in the llms.txt preview", () => {
+    expect(redactReportText("# Guide /v1/items?redirect=https://user:pass@site.example", "firstLine")).toBe("# Guide /v1/items");
   });
 
   it("removes credentials before limiting the length of site-provided strings", () => {

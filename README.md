@@ -126,6 +126,8 @@ Pass a public origin such as `https://example.com`. Paths and query strings do n
 
 In new reports, both `url` and `scannedOrigin` contain only the normalized origin. For example, scanning `https://example.com/team?preview=demo#section` records `https://example.com`. The CLI and `scan()` remove URL credentials, query strings and fragments from reported evidence. A discovered URL can still need its query for an HTTP request. Redaction happens independently of those requests.
 
+A robots directive can include text that resembles URL credentials, a query or a fragment. Milieu evaluates the full field but limits its sample to known restrictions in that case. The `x_robots_tag` check sets `raw` to `null` and `rawOmitted` to `true` when it withholds the header.
+
 Review reports before sharing. Discovered hostnames and paths, contact details and text supplied by the site can still be sensitive. Regenerate older reports and replace saved artifacts if they contain private links. Revoke exposed access tokens.
 
 ### Use scan JSON from an agent
